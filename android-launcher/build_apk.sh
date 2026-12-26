@@ -56,6 +56,6 @@ args=()
 if [[ -n "${CHARM_SIGNING_PASSWORD:-}" ]]; then
   args+=(--ks-pass env:CHARM_SIGNING_PASSWORD)
 fi
-"$(tool apksigner)" sign --ks "$KEYSTORE" --ks-key-alias charm "${args[@]}" \
+"$(tool apksigner)" sign --ks "$KEYSTORE" --ks-key-alias charm ${args[@]+"${args[@]}"} \
   --out charm-launcher.apk build/aligned.apk
 "$(tool apksigner)" verify --print-certs charm-launcher.apk
