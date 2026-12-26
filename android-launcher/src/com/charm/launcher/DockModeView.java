@@ -1,7 +1,11 @@
 package com.charm.launcher;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Outline;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -10,6 +14,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -31,11 +36,16 @@ final class DockModeView extends LinearLayout {
         void onInvokeGeminiLive();
         void onOpenClock();
         void onOpenCalendar();
+        void onOpenNowPlaying();
         void onOpenDockSettings();
         void onRefreshWeather();
         void onOpenGeminiNotice();
         void onDismissGeminiNotice();
     }
+
+    private static final int NIGHT_INK = 0xFFE59B5C;
+    private static final int NIGHT_SUB = 0xFFA66B3E;
+    private static final int NIGHT_ORB_TINT = 0xFFE8863A;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Listener listener;
@@ -43,9 +53,14 @@ final class DockModeView extends LinearLayout {
 
     private final FrameLayout leftPane;
     private final LinearLayout miniClockBar;
+    private final TextClock miniTime, miniDate, bigClock, bigDate;
     private final LinearLayout dotRail;
-    private final View clockCard, calendarCard, weatherCard;
+    private final View divider;
+    private final View clockCard, mediaCard, calendarCard, weatherCard;
     private final TextView clockAlarmText;
+    private final ImageView mediaArt, mediaFallback, mediaPlayIcon;
+    private final FrameLayout mediaPlayBtn;
+    private final TextView mediaTitle, mediaArtist;
     private final LinearLayout calendarList;
     private final TextView weatherTemp, weatherCond, weatherHiLo, weatherCity, weatherRefreshBtn;
 
@@ -59,6 +74,12 @@ final class DockModeView extends LinearLayout {
     private int currentIdx = 0;
     private boolean active = false;
     private boolean charging = false;
+    private boolean nightstandDim = false;
+    private boolean hasMedia = false;
+    private boolean mediaPlaying = false;
+    private int mediaAccent = Ui.PRIMARY;
+    private int weatherCode = -1;
+    private MediaController activeMedia;
     private float swipeStartX, swipeStartY;
     private boolean swipeConsumed;
 
@@ -106,7 +127,7 @@ final class DockModeView extends LinearLayout {
         miniClockBar.setGravity(Gravity.CENTER_VERTICAL);
         miniClockBar.setPadding(dpx(26), dpx(18), dpx(16), 0);
 
-        TextClock miniTime = new TextClock(c);
+        miniTime = new TextClock(c);
         miniTime.setFormat12Hour("h:mm");
         miniTime.setFormat24Hour("H:mm");
         miniTime.setTextSize(TypedValue.COMPLEX_UNIT_PX, dpx(28f));
@@ -116,7 +137,7 @@ final class DockModeView extends LinearLayout {
         miniTime.setTextColor(Ui.TEXT);
         miniClockBar.addView(miniTime);
 
-        TextClock miniDate = new TextClock(c);
+        miniDate = new TextClock(c);
         miniDate.setFormat12Hour("EEE, MMM d");
         miniDate.setFormat24Hour("EEE, MMM d");
         miniDate.setTextSize(TypedValue.COMPLEX_UNIT_PX, dpx(15f));
@@ -125,13 +146,13 @@ final class DockModeView extends LinearLayout {
         miniDate.setPadding(dpx(10), dpx(2), 0, 0);
         miniClockBar.addView(miniDate);
 
-        // Build the 3 widget cards
+        // Build the 4 widget cards
         LinearLayout clockBox = new LinearLayout(c);
         clockBox.setOrientation(VERTICAL);
         clockBox.setGravity(Gravity.CENTER);
         clockBox.setPadding(dpx(26), dpx(18), dpx(18), dpx(18));
 
-        TextClock bigClock = new TextClock(c);
+        bigClock = new TextClock(c);
         bigClock.setFormat12Hour("h:mm");
         bigClock.setFormat24Hour("H:mm");
         bigClock.setTextSize(TypedValue.COMPLEX_UNIT_PX, dpx(94f));
@@ -143,7 +164,7 @@ final class DockModeView extends LinearLayout {
         bigClock.setGravity(Gravity.CENTER);
         clockBox.addView(bigClock);
 
-        TextClock bigDate = new TextClock(c);
+        bigDate = new TextClock(c);
         bigDate.setFormat12Hour("EEEE, MMM d");
         bigDate.setFormat24Hour("EEEE, MMM d");
         bigDate.setTextSize(TypedValue.COMPLEX_UNIT_PX, dpx(18f));
@@ -172,6 +193,92 @@ final class DockModeView extends LinearLayout {
         apLp.topMargin = dpx(22);
         clockBox.addView(alarmPill, apLp);
         clockCard = clockBox;
+
+        // Now Playing Card (shown when media session is active & widget enabled)
+        LinearLayout mBox = new LinearLayout(c);
+        mBox.setOrientation(VERTICAL);
+        mBox.setGravity(Gravity.CENTER_VERTICAL);
+        mBox.setPadding(dpx(26), dpx(66), dpx(18), dpx(20));
+
+        LinearLayout mHdr = new LinearLayout(c);
+        mHdr.setOrientation(HORIZONTAL);
+        mHdr.setGravity(Gravity.CENTER_VERTICAL);
+        mHdr.addView(Ui.icon(c, R.drawable.ic_music, Ui.PRIMARY, dpx(18)));
+        TextView mHdrTxt = Ui.text(c, "Now Playing", dpx(17f), Ui.MEDIUM, Ui.PRIMARY);
+        mHdrTxt.setPadding(dpx(8), 0, 0, 0);
+        mHdr.addView(mHdrTxt);
+        LayoutParams mhLp = new LayoutParams(-2, -2);
+        mhLp.bottomMargin = dpx(14);
+        mBox.addView(mHdr, mhLp);
+
+        LinearLayout mMeta = new LinearLayout(c);
+        mMeta.setOrientation(HORIZONTAL);
+        mMeta.setGravity(Gravity.CENTER_VERTICAL);
+        mMeta.setBackground(Ui.rounded(Ui.TILE, dpx(22f)));
+        mMeta.setPadding(dpx(12), dpx(12), dpx(14), dpx(12));
+
+        int artSz = dpx(68);
+        FrameLayout artWrap = new FrameLayout(c);
+        artWrap.setBackground(Ui.rounded(Ui.TILE_HIGH, dpx(16f)));
+        mediaArt = new ImageView(c);
+        mediaArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        mediaArt.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View v, Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dpx(16f));
+            }
+        });
+        mediaArt.setClipToOutline(true);
+        mediaArt.setVisibility(GONE);
+        artWrap.addView(mediaArt, new FrameLayout.LayoutParams(-1, -1));
+        mediaFallback = Ui.icon(c, R.drawable.ic_music, Ui.PRIMARY, dpx(26));
+        artWrap.addView(mediaFallback, new FrameLayout.LayoutParams(dpx(26), dpx(26), Gravity.CENTER));
+        mMeta.addView(artWrap, new LayoutParams(artSz, artSz));
+
+        LinearLayout mTexts = new LinearLayout(c);
+        mTexts.setOrientation(VERTICAL);
+        mTexts.setPadding(dpx(12), 0, 0, 0);
+        mediaTitle = Ui.text(c, "Spotify", dpx(18f), Ui.MEDIUM, Ui.TEXT);
+        mediaTitle.setGravity(Gravity.START);
+        mediaTitle.setMaxLines(2);
+        mediaTitle.setEllipsize(TextUtils.TruncateAt.END);
+        mediaArtist = Ui.text(c, "", dpx(14f), Ui.REGULAR, Ui.TEXT_SUB);
+        mediaArtist.setGravity(Gravity.START);
+        mediaArtist.setSingleLine(true);
+        mediaArtist.setEllipsize(TextUtils.TruncateAt.END);
+        mediaArtist.setPadding(0, dpx(4), 0, 0);
+        mTexts.addView(mediaTitle);
+        mTexts.addView(mediaArtist);
+        mMeta.addView(mTexts, new LayoutParams(0, -2, 1f));
+        mMeta.setOnClickListener(v -> { Haptics.play(getContext(), "tick"); listener.onOpenNowPlaying(); });
+        Ui.noFocus(mMeta);
+        Ui.springTouch(mMeta);
+        mBox.addView(mMeta, new LayoutParams(-1, -2));
+
+        LinearLayout mControls = new LinearLayout(c);
+        mControls.setOrientation(HORIZONTAL);
+        mControls.setGravity(Gravity.CENTER);
+        FrameLayout prevBtn = mediaTransportBtn(c, R.drawable.ic_prev, Ui.TILE, Ui.TEXT, dpx(50),
+                () -> { if (activeMedia != null) activeMedia.getTransportControls().skipToPrevious(); });
+        mediaPlayBtn = new FrameLayout(c);
+        mediaPlayBtn.setBackground(Ui.circle(Ui.PRIMARY));
+        mediaPlayIcon = Ui.icon(c, R.drawable.ic_play, Ui.ON_PRIMARY, dpx(24));
+        mediaPlayBtn.addView(mediaPlayIcon, new FrameLayout.LayoutParams(dpx(24), dpx(24), Gravity.CENTER));
+        mediaPlayBtn.setOnClickListener(v -> { Haptics.play(getContext(), "tick"); Media.playPause(activeMedia); });
+        Ui.noFocus(mediaPlayBtn);
+        Ui.springTouch(mediaPlayBtn);
+        FrameLayout nextBtn = mediaTransportBtn(c, R.drawable.ic_next, Ui.TILE, Ui.TEXT, dpx(50),
+                () -> { if (activeMedia != null) activeMedia.getTransportControls().skipToNext(); });
+
+        mControls.addView(prevBtn, new LayoutParams(dpx(50), dpx(50)));
+        LayoutParams plp = new LayoutParams(dpx(60), dpx(60));
+        plp.leftMargin = dpx(16);
+        plp.rightMargin = dpx(16);
+        mControls.addView(mediaPlayBtn, plp);
+        mControls.addView(nextBtn, new LayoutParams(dpx(50), dpx(50)));
+        LayoutParams mcLp = new LayoutParams(-1, -2);
+        mcLp.topMargin = dpx(18);
+        mBox.addView(mControls, mcLp);
+        mediaCard = mBox;
 
         // Calendar Card
         LinearLayout calBox = new LinearLayout(c);
@@ -270,6 +377,7 @@ final class DockModeView extends LinearLayout {
         weatherCard = wBox;
 
         leftPane.addView(clockCard, new FrameLayout.LayoutParams(-1, -1));
+        leftPane.addView(mediaCard, new FrameLayout.LayoutParams(-1, -1));
         leftPane.addView(calendarCard, new FrameLayout.LayoutParams(-1, -1));
         leftPane.addView(weatherCard, new FrameLayout.LayoutParams(-1, -1));
         leftPane.addView(miniClockBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.START));
@@ -285,7 +393,7 @@ final class DockModeView extends LinearLayout {
         addView(leftPane, new LayoutParams(0, -1, 1f));
 
         // ---- Center Vertical Split Divider ----
-        View divider = new View(c);
+        divider = new View(c);
         divider.setBackgroundColor(Ui.withAlpha(Ui.TEXT, 0.10f));
         LayoutParams divLp = new LayoutParams(Math.max(1, dpx(1)), -1);
         divLp.topMargin = dpx(36);
@@ -354,6 +462,16 @@ final class DockModeView extends LinearLayout {
         reloadConfig(false);
     }
 
+    private FrameLayout mediaTransportBtn(Context c, int iconRes, int bg, int tint, int sz, Runnable action) {
+        FrameLayout f = new FrameLayout(c);
+        f.setBackground(Ui.circle(bg));
+        f.addView(Ui.icon(c, iconRes, tint, dpx(22)), new FrameLayout.LayoutParams(dpx(22), dpx(22), Gravity.CENTER));
+        f.setOnClickListener(v -> { Haptics.play(getContext(), "tick"); action.run(); });
+        Ui.noFocus(f);
+        Ui.springTouch(f);
+        return f;
+    }
+
     private int dpx(float px) {
         return Math.max(1, Math.round(px * scale));
     }
@@ -365,6 +483,7 @@ final class DockModeView extends LinearLayout {
             dockOrb.setState(charging ? OrbView.State.CHARGING : OrbView.State.IDLE);
             dockOrb.pulseOnWake();
             reloadConfig(false);
+            applyNightstandTheme(DockPrefs.isNightstandActiveNow(getContext()));
             scheduleAutoCycle();
         } else {
             handler.removeCallbacks(autoCycle);
@@ -378,6 +497,81 @@ final class DockModeView extends LinearLayout {
     void syncOrbState(boolean isCharging) {
         this.charging = isCharging;
         dockOrb.setState(isCharging ? OrbView.State.CHARGING : OrbView.State.IDLE);
+    }
+
+    void setAlertPulse(boolean waiting) {
+        dockOrb.setAlertPulse(waiting);
+    }
+
+    void applyNightstandTheme(boolean night) {
+        nightstandDim = night;
+        int primaryInk = night ? NIGHT_INK : Ui.TEXT;
+        int subInk = night ? NIGHT_SUB : Ui.TEXT_SUB;
+        bigClock.setTextColor(primaryInk);
+        bigDate.setTextColor(subInk);
+        miniTime.setTextColor(primaryInk);
+        miniDate.setTextColor(subInk);
+        weatherTemp.setTextColor(primaryInk);
+        divider.setBackgroundColor(Ui.withAlpha(primaryInk, night ? 0.14f : 0.10f));
+        dockOrb.setAlpha(night ? 0.56f : 1.0f);
+        syncOrbMood();
+    }
+
+    void updateMedia(MediaController mc, int accent, boolean playing) {
+        boolean hadMedia = hasMedia;
+        boolean wasPlaying = mediaPlaying;
+        activeMedia = mc;
+        hasMedia = mc != null;
+        mediaPlaying = playing;
+        mediaAccent = accent;
+
+        if (mc != null) {
+            MediaMetadata md = mc.getMetadata();
+            Bitmap art = Media.art(md);
+            if (art != null) {
+                mediaArt.setImageBitmap(art);
+                mediaArt.setVisibility(VISIBLE);
+                mediaFallback.setVisibility(GONE);
+            } else {
+                mediaArt.setVisibility(GONE);
+                mediaFallback.setVisibility(VISIBLE);
+                mediaFallback.getDrawable().setTint(accent);
+            }
+            String track = Media.text(md, MediaMetadata.METADATA_KEY_TITLE);
+            String artist = Media.text(md, MediaMetadata.METADATA_KEY_ARTIST);
+            mediaTitle.setText(track.isEmpty() ? Media.appLabel(getContext(), mc) : track);
+            mediaArtist.setText(artist.isEmpty() ? (playing ? "Playing" : "Paused") : artist);
+            Ui.morph(mediaPlayBtn, accent, dpx(playing ? 18f : 30f), active);
+            mediaPlayIcon.setImageDrawable(getContext().getDrawable(playing ? R.drawable.ic_pause : R.drawable.ic_play).mutate());
+            mediaPlayIcon.getDrawable().setTint(Ui.onPastel(accent));
+        }
+
+        if (hadMedia != hasMedia) {
+            reloadConfig(false);
+        }
+        // Auto-focus Now Playing once when playback starts in Dock Mode
+        if (active && playing && !wasPlaying && DockPrefs.isWidgetEnabled(getContext(), DockPrefs.WIDGET_MEDIA)) {
+            int mediaIdx = enabledWidgets.indexOf(DockPrefs.WIDGET_MEDIA);
+            if (mediaIdx >= 0 && mediaIdx != currentIdx) {
+                currentIdx = mediaIdx;
+                showCurrentWidget(1, true);
+                rebuildDots();
+                scheduleAutoCycle();
+            }
+        }
+        syncOrbMood();
+    }
+
+    private void syncOrbMood() {
+        if (nightstandDim) {
+            dockOrb.setMoodTint(NIGHT_ORB_TINT, 0.62f);
+        } else if (mediaPlaying) {
+            dockOrb.setMoodTint(mediaAccent, 0.52f);
+        } else if (weatherCode >= 0) {
+            dockOrb.setMoodTint(DockPolicy.weatherMoodColor(weatherCode), 0.30f);
+        } else {
+            dockOrb.setMoodTint(Ui.G_BLUE, 0f);
+        }
     }
 
     void setBattery(int pct, int color, boolean isCharging) {
@@ -400,8 +594,16 @@ final class DockModeView extends LinearLayout {
     }
 
     void reloadConfig(boolean resetIndex) {
-        enabledWidgets = DockPrefs.enabledWidgets(getContext());
-        if (resetIndex || currentIdx >= enabledWidgets.size()) currentIdx = 0;
+        String prevId = (!enabledWidgets.isEmpty() && currentIdx < enabledWidgets.size())
+                ? enabledWidgets.get(currentIdx) : null;
+        enabledWidgets = DockPrefs.enabledWidgets(getContext(), hasMedia);
+        if (resetIndex) {
+            currentIdx = 0;
+        } else if (prevId != null && enabledWidgets.contains(prevId)) {
+            currentIdx = enabledWidgets.indexOf(prevId);
+        } else if (currentIdx >= enabledWidgets.size()) {
+            currentIdx = 0;
+        }
         showCurrentWidget(0, false);
         rebuildDots();
         if (active) scheduleAutoCycle();
@@ -490,20 +692,25 @@ final class DockModeView extends LinearLayout {
 
     private void updateWeather(DockPrefs.WeatherSnapshot w) {
         if (w == null) {
+            weatherCode = -1;
             weatherTemp.setText("--°");
             weatherCond.setText("Tap to set location");
             weatherHiLo.setText("");
             weatherCity.setText("Controls → Dock");
+            syncOrbMood();
             return;
         }
+        weatherCode = w.code;
         String unit = w.fahrenheit ? "°F" : "°C";
         weatherTemp.setText(w.temp + "°");
         weatherCond.setText(w.condition);
         weatherHiLo.setText("H: " + w.high + unit + "  ·  L: " + w.low + unit);
         weatherCity.setText(w.city == null || w.city.isEmpty() ? "Local weather" : w.city);
+        syncOrbMood();
     }
 
     private View cardFor(String id) {
+        if (DockPrefs.WIDGET_MEDIA.equals(id)) return mediaCard;
         if (DockPrefs.WIDGET_CALENDAR.equals(id)) return calendarCard;
         if (DockPrefs.WIDGET_WEATHER.equals(id)) return weatherCard;
         return clockCard;
@@ -531,7 +738,7 @@ final class DockModeView extends LinearLayout {
             miniClockBar.setAlpha(showMiniClock ? 1f : 0f);
         }
 
-        View[] all = {clockCard, calendarCard, weatherCard};
+        View[] all = {clockCard, mediaCard, calendarCard, weatherCard};
         float slide = dpx(44f) * (dir == 0 ? 1 : dir);
         for (View v : all) {
             v.animate().cancel();

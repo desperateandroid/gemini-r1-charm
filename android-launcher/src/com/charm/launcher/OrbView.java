@@ -3,6 +3,7 @@ package com.charm.launcher;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
 import android.graphics.RuntimeShader;
@@ -48,6 +49,9 @@ final class OrbView extends View {
             "uniform float  uSpin;\n" +
             "uniform float2 uTouch;\n" +
             "uniform float2 uTilt;\n" +
+            "uniform float3 uMoodTint;\n" +
+            "uniform float  uMoodMix;\n" +
+            "uniform float  uAlertPulse;\n" +
             "\n" +
             "float2 rot2(float2 v, float a) {\n" +
             "    float s = sin(a), c = cos(a);\n" +
@@ -99,8 +103,8 @@ final class OrbView extends View {
             "        turnSquish = 0.10 * sin(d * 3.14159265);\n" +
             "    }\n" +
             "\n" +
-            "    // Gentle buoyant hover + device tilt parallax + volume-preserving elastic vega-squish\n" +
-            "    float hoverY = sin(uTime * 1.15) * 0.026;\n" +
+            "    // Gentle buoyant hover + playful alert bob + device tilt parallax + elastic vega-squish\n" +
+            "    float hoverY = sin(uTime * 1.15) * 0.026 + sin(uTime * 3.1) * 0.022 * uAlertPulse;\n" +
             "    float2 tiltShift = uTilt * float2(0.24, 0.16);\n" +
             "    float totalSquish = clamp(uSquish + turnSquish * (1.0 - uEnergy * 0.7), -0.35, 1.15);\n" +
             "    float sx = 1.0 + 0.15 * totalSquish;\n" +
@@ -109,7 +113,7 @@ final class OrbView extends View {
             "    p = float2(p.x / max(0.5, sx), p.y / max(0.5, sy));\n" +
             "\n" +
             "    // Alive calm breathing + character spin + tilt lean (uSpin integrates smoothly on Live launch)\n" +
-            "    float breath = 1.0 + 0.022 * sin(uTime * 1.35) + 0.045 * uEnergy;\n" +
+            "    float breath = 1.0 + 0.022 * sin(uTime * 1.35) + 0.045 * uEnergy + 0.024 * sin(uTime * 3.1) * uAlertPulse;\n" +
             "    float idleTilt = sin(uTime * 0.65) * 0.045;\n" +
             "    float spinAngle = turn + idleTilt - uTilt.x * 0.24 + uSpin;\n" +
             "    float2 wp = p / breath;\n" +
@@ -191,10 +195,10 @@ final class OrbView extends View {
             "    float gGold  = vegaGlowFalloff(length((glowUv - float2(-0.52, 0.36)) * float2(1.0, 1.05)) / 1.12);\n" +
             "    float gGreen = vegaGlowFalloff(length((glowUv - float2(-0.02, 0.76)) * float2(1.1, 0.95)) / 1.15);\n" +
             "    float gBlue  = vegaGlowFalloff(length((glowUv - float2( 0.56, 0.42)) * float2(0.95, 1.0)) / 1.24);\n" +
-            "    float glowBoost = 0.44 + 0.18 * uEnergy + 0.06 * sin(uTime * 1.55);\n" +
-            "    float3 castGold  = float3(0.96, 0.68, 0.08);\n" +
-            "    float3 castGreen = float3(0.06, 0.78, 0.36);\n" +
-            "    float3 castBlue  = float3(0.05, 0.36, 1.00);\n" +
+            "    float glowBoost = 0.44 + 0.18 * uEnergy + 0.06 * sin(uTime * 1.55) + 0.12 * uAlertPulse;\n" +
+            "    float3 castGold  = mix(float3(0.96, 0.68, 0.08), uMoodTint, uMoodMix);\n" +
+            "    float3 castGreen = mix(float3(0.06, 0.78, 0.36), uMoodTint, uMoodMix * 0.85);\n" +
+            "    float3 castBlue  = mix(float3(0.05, 0.36, 1.00), uMoodTint, uMoodMix);\n" +
             "    float3 castRgb = (castGold * gGold * 0.62 + castGreen * gGreen * 0.85 + castBlue * gBlue * 1.15) * glowBoost;\n" +
             "    float castAlpha = clamp((gGold * 0.30 + gGreen * 0.38 + gBlue * 0.48) * glowBoost, 0.0, 0.76);\n" +
             "\n" +
@@ -244,6 +248,10 @@ final class OrbView extends View {
     private float tiltX = 0f, tiltY = 0f;
     private float tiltVelX = 0f, tiltVelY = 0f;
     private volatile float targetTiltX = 0f, targetTiltY = 0f;
+    private float moodR = 0.26f, moodG = 0.52f, moodB = 0.96f;
+    private float targetMoodR = 0.26f, targetMoodG = 0.52f, targetMoodB = 0.96f;
+    private float moodMix = 0f, targetMoodMix = 0f;
+    private float alertPulse = 0f, targetAlertPulse = 0f;
     private SensorManager sensorManager;
     private boolean tiltListening = false;
     private ValueAnimator squishAnim;
@@ -282,6 +290,11 @@ final class OrbView extends View {
             lastTickMs = now;
             energy += (targetEnergy - energy) * 0.14f;
             chargeAmt += (targetCharge - chargeAmt) * 0.10f;
+            moodR += (targetMoodR - moodR) * 0.08f;
+            moodG += (targetMoodG - moodG) * 0.08f;
+            moodB += (targetMoodB - moodB) * 0.08f;
+            moodMix += (targetMoodMix - moodMix) * 0.08f;
+            alertPulse += (targetAlertPulse - alertPulse) * 0.10f;
             // Spring-damped tilt response so the floating star feels buoyant and weighty
             float ax = (targetTiltX - tiltX) * 42f - tiltVelX * 8.2f;
             float ay = (targetTiltY - tiltY) * 42f - tiltVelY * 8.2f;
@@ -336,6 +349,19 @@ final class OrbView extends View {
     void setActive(boolean on) {
         active = on;
         updateLoop();
+    }
+
+    /** Smoothly shifts the floating star's ambient cast glow to harmonize with music, weather, or nightstand mode. */
+    void setMoodTint(int argb, float mix) {
+        targetMoodR = Color.red(argb) / 255f;
+        targetMoodG = Color.green(argb) / 255f;
+        targetMoodB = Color.blue(argb) / 255f;
+        targetMoodMix = clamp(mix, 0f, 0.85f);
+    }
+
+    /** Adds a subtle playful sparkle/bob while a Gemini notification speech bubble is waiting. */
+    void setAlertPulse(boolean waiting) {
+        targetAlertPulse = waiting ? 1.0f : 0.0f;
     }
 
     /** Gentle wake ripple + brief energy lift. */
@@ -440,6 +466,9 @@ final class OrbView extends View {
         shader.setFloatUniform("uSpin", spinAccum);
         shader.setFloatUniform("uTouch", touchX, touchY);
         shader.setFloatUniform("uTilt", tiltX, tiltY);
+        shader.setFloatUniform("uMoodTint", moodR, moodG, moodB);
+        shader.setFloatUniform("uMoodMix", moodMix);
+        shader.setFloatUniform("uAlertPulse", alertPulse);
         c.drawRect(0f, 0f, w, h, shaderPaint);
     }
 

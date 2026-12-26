@@ -12,17 +12,25 @@ final class DockPrefs {
     static final String WIDGET_CLOCK = "clock";
     static final String WIDGET_CALENDAR = "calendar";
     static final String WIDGET_WEATHER = "weather";
+    static final String WIDGET_MEDIA = "media";
 
     static final String AWAKE_CHARGING = "charging";
     static final String AWAKE_ALWAYS = "always";
     static final String AWAKE_TIMEOUT = "timeout";
 
+    static final String NIGHT_AUTO = "auto";
+    static final String NIGHT_ON = "on";
+    static final String NIGHT_OFF = "off";
+
     private static final String PREFS = "charm_dock_prefs";
     private static final String KEY_CLOCK = "w_clock";
     private static final String KEY_CALENDAR = "w_calendar";
     private static final String KEY_WEATHER = "w_weather";
+    private static final String KEY_MEDIA = "w_media";
     private static final String KEY_CYCLE_MIN = "cycle_min";
     private static final String KEY_AWAKE = "awake_mode";
+    private static final String KEY_NIGHT = "nightstand_mode";
+    private static final String KEY_FLIP_SLEEP = "flip_to_sleep";
     private static final String KEY_FAHRENHEIT = "temp_fahrenheit";
     private static final String KEY_CITY = "weather_city";
     private static final String KEY_LAT = "weather_lat";
@@ -36,6 +44,7 @@ final class DockPrefs {
 
     private static final int[] CYCLE_OPTIONS = {2, 5, 10, 1, 0};
     private static final String[] AWAKE_OPTIONS = {AWAKE_CHARGING, AWAKE_ALWAYS, AWAKE_TIMEOUT};
+    private static final String[] NIGHT_OPTIONS = {NIGHT_AUTO, NIGHT_ON, NIGHT_OFF};
 
     private static SharedPreferences prefs(Context c) {
         return c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -47,28 +56,75 @@ final class DockPrefs {
             case WIDGET_CLOCK: return p.getBoolean(KEY_CLOCK, true);
             case WIDGET_CALENDAR: return p.getBoolean(KEY_CALENDAR, true);
             case WIDGET_WEATHER: return p.getBoolean(KEY_WEATHER, true);
+            case WIDGET_MEDIA: return p.getBoolean(KEY_MEDIA, true);
             default: return false;
         }
     }
 
-    /** Toggles a widget, ensuring at least one widget always remains enabled. */
+    /** Toggles a widget, ensuring at least one always-available widget remains enabled. */
     static boolean toggleWidget(Context c, String widget) {
         boolean cur = isWidgetEnabled(c, widget);
-        List<String> enabled = enabledWidgets(c);
-        if (cur && enabled.size() <= 1) return true;
+        if (cur && !WIDGET_MEDIA.equals(widget) && enabledWidgets(c, false).size() <= 1) return true;
         String key = WIDGET_CLOCK.equals(widget) ? KEY_CLOCK
-                : WIDGET_CALENDAR.equals(widget) ? KEY_CALENDAR : KEY_WEATHER;
+                : WIDGET_CALENDAR.equals(widget) ? KEY_CALENDAR
+                : WIDGET_WEATHER.equals(widget) ? KEY_WEATHER : KEY_MEDIA;
         prefs(c).edit().putBoolean(key, !cur).apply();
         return !cur;
     }
 
     static List<String> enabledWidgets(Context c) {
+        return enabledWidgets(c, false);
+    }
+
+    static List<String> enabledWidgets(Context c, boolean hasActiveMedia) {
         List<String> out = new ArrayList<>();
         if (isWidgetEnabled(c, WIDGET_CLOCK)) out.add(WIDGET_CLOCK);
+        if (hasActiveMedia && isWidgetEnabled(c, WIDGET_MEDIA)) out.add(WIDGET_MEDIA);
         if (isWidgetEnabled(c, WIDGET_CALENDAR)) out.add(WIDGET_CALENDAR);
         if (isWidgetEnabled(c, WIDGET_WEATHER)) out.add(WIDGET_WEATHER);
         if (out.isEmpty()) out.add(WIDGET_CLOCK);
         return out;
+    }
+
+    static String nightstandMode(Context c) {
+        return prefs(c).getString(KEY_NIGHT, NIGHT_AUTO);
+    }
+
+    static String nextNightstandMode(Context c) {
+        String cur = nightstandMode(c);
+        String next = NIGHT_OPTIONS[0];
+        for (int i = 0; i < NIGHT_OPTIONS.length; i++) {
+            if (NIGHT_OPTIONS[i].equals(cur)) {
+                next = NIGHT_OPTIONS[(i + 1) % NIGHT_OPTIONS.length];
+                break;
+            }
+        }
+        prefs(c).edit().putString(KEY_NIGHT, next).apply();
+        return next;
+    }
+
+    static String nightstandLabel(String mode) {
+        if (NIGHT_ON.equals(mode)) return "Always dim";
+        if (NIGHT_OFF.equals(mode)) return "Off";
+        return "Auto (10p–7a)";
+    }
+
+    static boolean isNightstandActiveNow(Context c) {
+        String mode = nightstandMode(c);
+        if (NIGHT_ON.equals(mode)) return true;
+        if (NIGHT_OFF.equals(mode)) return false;
+        int hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+        return DockPolicy.isNightHour(hour, DockPolicy.NIGHT_START_HOUR, DockPolicy.NIGHT_END_HOUR);
+    }
+
+    static boolean flipToSleepEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_FLIP_SLEEP, true);
+    }
+
+    static boolean toggleFlipToSleep(Context c) {
+        boolean next = !flipToSleepEnabled(c);
+        prefs(c).edit().putBoolean(KEY_FLIP_SLEEP, next).apply();
+        return next;
     }
 
     static int cycleMinutes(Context c) {
@@ -153,7 +209,7 @@ final class DockPrefs {
 
     static final class WeatherSnapshot {
         final String city, condition;
-        final int temp, high, low;
+        final int temp, high, low, code;
         final boolean fahrenheit;
         final long fetchedAt;
 
@@ -162,6 +218,7 @@ final class DockPrefs {
             this.temp = temp;
             this.high = high;
             this.low = low;
+            this.code = code;
             this.condition = DockPolicy.weatherLabel(code);
             this.fahrenheit = fahrenheit;
             this.fetchedAt = fetchedAt;

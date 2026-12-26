@@ -84,6 +84,7 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
     private static final String TAG = "CharmHome";
     private static final long REFRESH_MS = 30_000L;
     private static final long ORIENT_HOLD_MS = 450L;
+    private static final long FLIP_HOLD_MS = 700L;
 
     private static volatile boolean resumed = false;
     private static volatile boolean gridShowing = false;
@@ -118,12 +119,33 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
     private int currentOrient = DockPolicy.ORIENT_PORTRAIT;
     private int pendingOrient = -1;
     private long pendingOrientSinceMs = 0L;
+    private boolean seenNotFaceDown = false;
+    private long faceDownSinceMs = 0L;
     private final SensorEventListener orientListener = new SensorEventListener() {
         @Override public void onSensorChanged(SensorEvent e) {
-            if (e == null || e.values == null || e.values.length < 3 || !resumed || gridShowing) return;
-            int cand = DockPolicy.classifyOrientation(e.values[0], e.values[1], e.values[2], currentOrient);
-            if (cand < 0 || cand == currentOrient) { pendingOrient = -1; return; }
+            if (e == null || e.values == null || e.values.length < 3 || !resumed) return;
+            float ax = e.values[0], ay = e.values[1], az = e.values[2];
             long now = SystemClock.uptimeMillis();
+            // Flip face-down to silence & sleep (requires seeing upright/non-face-down first)
+            if (DockPrefs.flipToSleepEnabled(MainActivity.this)) {
+                if (az > -4.0f) {
+                    seenNotFaceDown = true;
+                    faceDownSinceMs = 0L;
+                } else if (seenNotFaceDown && DockPolicy.isFaceDown(ax, ay, az)) {
+                    if (faceDownSinceMs == 0L) faceDownSinceMs = now;
+                    else if (now - faceDownSinceMs >= FLIP_HOLD_MS) {
+                        seenNotFaceDown = false;
+                        faceDownSinceMs = 0L;
+                        handleFlipFaceDown();
+                        return;
+                    }
+                } else {
+                    faceDownSinceMs = 0L;
+                }
+            }
+            if (gridShowing) return;
+            int cand = DockPolicy.classifyOrientation(ax, ay, az, currentOrient);
+            if (cand < 0 || cand == currentOrient) { pendingOrient = -1; return; }
             if (cand != pendingOrient) {
                 pendingOrient = cand;
                 pendingOrientSinceMs = now;
@@ -357,6 +379,7 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         if (idleReturn != null) idleReturn.stop();
         stopOrientSensor();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
         if (orb != null) orb.setActive(false);
         if (standOrb != null) standOrb.setActive(false);
         if (dockLayer != null) dockLayer.setActive(false);
@@ -716,6 +739,8 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         if (s == null) s = orientSensorMgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         if (s == null) return;
         pendingOrient = -1;
+        seenNotFaceDown = false;
+        faceDownSinceMs = 0L;
         orientListening = orientSensorMgr.registerListener(orientListener, s, SensorManager.SENSOR_DELAY_UI);
     }
 
@@ -724,6 +749,25 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         orientSensorMgr.unregisterListener(orientListener);
         orientListening = false;
         pendingOrient = -1;
+        faceDownSinceMs = 0L;
+    }
+
+    private void handleFlipFaceDown() {
+        MediaListener.silenceAlarm();
+        MediaController mc = watched != null ? watched : Media.current(this);
+        if (mc != null && Media.isPlaying(mc)) {
+            try { mc.getTransportControls().pause(); } catch (Exception ignored) {}
+        }
+        Haptics.play(this, "confirm");
+        LockService.sleepNow();
+    }
+
+    private void setWindowBrightness(float b) {
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        if (lp.screenBrightness != b) {
+            lp.screenBrightness = b;
+            getWindow().setAttributes(lp);
+        }
     }
 
     private void applyDockOrientation(int orient) {
@@ -751,6 +795,7 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
             updateDockKeepAwake();
         } else {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
             dockLayer.setActive(false);
             dockLayer.setVisibility(View.GONE);
             watchFace.setVisibility(View.VISIBLE);
@@ -769,6 +814,10 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
                 || (DockPrefs.AWAKE_CHARGING.equals(mode) && isCharging));
         if (keep) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        boolean night = dockShowing && DockPrefs.isNightstandActiveNow(this);
+        if (dockLayer != null) dockLayer.applyNightstandTheme(night);
+        setWindowBrightness(night ? 0.04f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
     }
 
     private DockModeView buildDockMode() {
@@ -778,6 +827,7 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
             @Override public void onOpenCalendar() {
                 openCompact(getPackageManager().getLaunchIntentForPackage(G_CALENDAR) != null ? G_CALENDAR : ETAR);
             }
+            @Override public void onOpenNowPlaying() { openNowPlaying(); }
             @Override public void onOpenDockSettings() { openDockSettings(); }
             @Override public void onRefreshWeather() { if (dockLayer != null) dockLayer.refreshWeatherNow(bg); }
             @Override public void onOpenGeminiNotice() { openGeminiNotice(); }
@@ -1149,7 +1199,10 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
 
     private void refreshGlance() {
         refreshMediaCard();
-        if (dockShowing && dockLayer != null) dockLayer.refreshData(bg);
+        if (dockShowing && dockLayer != null) {
+            dockLayer.refreshData(bg);
+            updateDockKeepAwake();
+        }
         if (glancePending) return;
         glancePending = true;
         bg.execute(() -> {
@@ -1196,6 +1249,8 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         if (mc == null) {
             mediaCard.setVisibility(View.GONE);
             idleQuickRow.setVisibility(View.VISIBLE);
+            if (orb != null) orb.setMoodTint(Ui.G_BLUE, 0f);
+            if (dockLayer != null) dockLayer.updateMedia(null, Ui.PRIMARY, false);
             return;
         }
         mediaCard.setVisibility(View.VISIBLE);
@@ -1206,6 +1261,8 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         Bitmap b = Media.art(md);
         int accent = sampleAccent(b);
         int onAccent = Ui.onPastel(accent);
+        if (orb != null) orb.setMoodTint(accent, playing ? 0.48f : 0f);
+        if (dockLayer != null) dockLayer.updateMedia(mc, accent, playing);
 
         if (b != null) {
             mediaArt.setImageBitmap(b);
@@ -1416,16 +1473,24 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
                         .withEndAction(() -> geminiBubble.setVisibility(View.GONE)).start();
             }
             if (orb != null) {
+                orb.setAlertPulse(false);
                 orb.animate().translationY(0f).setDuration(220L).setInterpolator(Ui.EMPHASIZED).start();
             }
-            if (dockLayer != null) dockLayer.setGeminiBubble(null);
+            if (dockLayer != null) {
+                dockLayer.setAlertPulse(false);
+                dockLayer.setGeminiBubble(null);
+            }
             return;
         }
         boolean changed = !Objects.equals(n.key, lastBubbleKey) || !Objects.equals(body, lastBubbleBody);
         lastBubbleKey = n.key;
         lastBubbleBody = body;
         geminiBubbleText.setText(body);
-        if (dockLayer != null) dockLayer.setGeminiBubble(body);
+        if (orb != null) orb.setAlertPulse(true);
+        if (dockLayer != null) {
+            dockLayer.setAlertPulse(true);
+            dockLayer.setGeminiBubble(body);
+        }
         if (geminiBubble.getVisibility() != View.VISIBLE || changed) {
             geminiBubble.animate().cancel();
             geminiBubble.setVisibility(View.VISIBLE);

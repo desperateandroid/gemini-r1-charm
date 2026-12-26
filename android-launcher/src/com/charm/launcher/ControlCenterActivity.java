@@ -402,6 +402,7 @@ public class ControlCenterActivity extends Activity implements LockService.Press
         inner.setOrientation(LinearLayout.VERTICAL);
 
         boolean clockOn = DockPrefs.isWidgetEnabled(this, DockPrefs.WIDGET_CLOCK);
+        boolean mediaOn = DockPrefs.isWidgetEnabled(this, DockPrefs.WIDGET_MEDIA);
         boolean calOn = DockPrefs.isWidgetEnabled(this, DockPrefs.WIDGET_CALENDAR);
         boolean wOn = DockPrefs.isWidgetEnabled(this, DockPrefs.WIDGET_WEATHER);
         String city = DockPrefs.weatherCity(this);
@@ -409,6 +410,10 @@ public class ControlCenterActivity extends Activity implements LockService.Press
 
         addSheetButtonTo(inner, "Clock + Alarm: " + (clockOn ? "On" : "Off"), () -> {
             DockPrefs.toggleWidget(this, DockPrefs.WIDGET_CLOCK);
+            showDockSheet();
+        });
+        addSheetButtonTo(inner, "Now Playing: " + (mediaOn ? "On" : "Off"), () -> {
+            DockPrefs.toggleWidget(this, DockPrefs.WIDGET_MEDIA);
             showDockSheet();
         });
         addSheetButtonTo(inner, "Calendar: " + (calOn ? "On" : "Off"), () -> {
@@ -421,6 +426,14 @@ public class ControlCenterActivity extends Activity implements LockService.Press
         });
         addSheetButtonTo(inner, "Auto-cycle: " + DockPrefs.cycleLabel(DockPrefs.cycleMinutes(this)), () -> {
             DockPrefs.nextCycleMinutes(this);
+            showDockSheet();
+        });
+        addSheetButtonTo(inner, "Nightstand dim: " + DockPrefs.nightstandLabel(DockPrefs.nightstandMode(this)), () -> {
+            DockPrefs.nextNightstandMode(this);
+            showDockSheet();
+        });
+        addSheetButtonTo(inner, "Flip face-down to sleep: " + (DockPrefs.flipToSleepEnabled(this) ? "On" : "Off"), () -> {
+            DockPrefs.toggleFlipToSleep(this);
             showDockSheet();
         });
         addSheetButtonTo(inner, "Weather city: " + (city.isEmpty() ? "Set location" : city), this::promptWeatherCity);

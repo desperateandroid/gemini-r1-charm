@@ -44,6 +44,27 @@ public final class DockPolicyTest {
         assert DockPolicy.weatherLabel(73).equals("Snow");
         assert DockPolicy.weatherLabel(95).equals("Thunderstorm");
 
-        System.out.println("20 Dock policy assertions passed");
+        // Flip face-down detection
+        assert DockPolicy.isFaceDown(0.2f, -0.3f, -9.6f);
+        assert !DockPolicy.isFaceDown(0.2f, -0.3f, 9.6f);   // face-up
+        assert !DockPolicy.isFaceDown(8.4f, 0.2f, -4.5f);   // tilted side
+        assert !DockPolicy.isFaceDown(0.1f, 9.5f, -1.0f);   // portrait upright
+
+        // Nightstand schedule (midnight wrap 22..7)
+        assert DockPolicy.isNightHour(22, 22, 7);
+        assert DockPolicy.isNightHour(23, 22, 7);
+        assert DockPolicy.isNightHour(0, 22, 7);
+        assert DockPolicy.isNightHour(6, 22, 7);
+        assert !DockPolicy.isNightHour(7, 22, 7);
+        assert !DockPolicy.isNightHour(14, 22, 7);
+        assert !DockPolicy.isNightHour(21, 22, 7);
+
+        // Weather mood colors
+        assert DockPolicy.weatherMoodColor(0) == 0xFFFFC14D;
+        assert DockPolicy.weatherMoodColor(61) == 0xFF38BDF8;
+        assert DockPolicy.weatherMoodColor(73) == 0xFFC2E7FF;
+        assert DockPolicy.weatherMoodColor(95) == 0xFF9B7BFF;
+
+        System.out.println("35 Dock policy assertions passed");
     }
 }
