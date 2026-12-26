@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.charm.launcher" android:versionCode="43" android:versionName="10.9">
+    package="com.charm.launcher" android:versionCode="44" android:versionName="10.10">
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
@@ -16,6 +16,7 @@
     <queries>
         <package android:name="com.google.android.youtube" />
         <package android:name="com.google.android.apps.youtube.music" />
+        <package android:name="com.spotify.music" />
         <package android:name="com.google.android.apps.bard" />
     </queries>
     <application android:label="Gemini Charm"

@@ -7,6 +7,10 @@ import android.graphics.Paint;
 import android.graphics.RadialGradient;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
@@ -41,6 +45,7 @@ final class OrbView extends View {
             "uniform float  uRipple;\n" +
             "uniform float  uSpin;\n" +
             "uniform float2 uTouch;\n" +
+            "uniform float2 uTilt;\n" +
             "\n" +
             "float2 rot2(float2 v, float a) {\n" +
             "    float s = sin(a), c = cos(a);\n" +
@@ -92,18 +97,19 @@ final class OrbView extends View {
             "        turnSquish = 0.10 * sin(d * 3.14159265);\n" +
             "    }\n" +
             "\n" +
-            "    // Gentle buoyant hover + volume-preserving elastic vega-squish (touch + character turn)\n" +
+            "    // Gentle buoyant hover + device tilt parallax + volume-preserving elastic vega-squish\n" +
             "    float hoverY = sin(uTime * 1.15) * 0.026;\n" +
+            "    float2 tiltShift = uTilt * float2(0.24, 0.16);\n" +
             "    float totalSquish = clamp(uSquish + turnSquish * (1.0 - uEnergy * 0.7), -0.35, 1.15);\n" +
             "    float sx = 1.0 + 0.15 * totalSquish;\n" +
             "    float sy = 1.0 - 0.14 * totalSquish;\n" +
-            "    float2 p = uv - float2(0.0, hoverY) - uTouch * (0.14 * max(0.0, uSquish));\n" +
+            "    float2 p = uv - float2(0.0, hoverY) - tiltShift - uTouch * (0.14 * max(0.0, uSquish));\n" +
             "    p = float2(p.x / max(0.5, sx), p.y / max(0.5, sy));\n" +
             "\n" +
-            "    // Alive calm breathing + character spin (uSpin integrates smoothly on Live launch, zero wake rewind!)\n" +
+            "    // Alive calm breathing + character spin + tilt lean (uSpin integrates smoothly on Live launch)\n" +
             "    float breath = 1.0 + 0.022 * sin(uTime * 1.35) + 0.045 * uEnergy;\n" +
             "    float idleTilt = sin(uTime * 0.65) * 0.045;\n" +
-            "    float spinAngle = turn + idleTilt + uSpin;\n" +
+            "    float spinAngle = turn + idleTilt - uTilt.x * 0.24 + uSpin;\n" +
             "    float2 wp = p / breath;\n" +
             "    float2 sp = rot2(wp, spinAngle);\n" +
             "\n" +
@@ -123,9 +129,9 @@ final class OrbView extends View {
             "    float slope = (1.0 - depth) * 1.05;\n" +
             "    float3 n = normalize(float3(rimGrad.x * slope, rimGrad.y * slope, 0.78 + depth * 1.35));\n" +
             "\n" +
-            "    // World-anchored official Google 4-color palette with playful internal liquid slosh during twirl\n" +
+            "    // World-anchored official Google 4-color palette with playful internal liquid slosh during twirl & tilt\n" +
             "    float2 drift = float2(sin(uTime * 0.80), cos(uTime * 0.65)) * 0.028;\n" +
-            "    float2 cp = rot2(wp, colorSlosh + idleTilt * 0.6) + drift;\n" +
+            "    float2 cp = rot2(wp, colorSlosh + idleTilt * 0.6 - uTilt.x * 0.14) + drift + uTilt * 0.08;\n" +
             "\n" +
             "    float3 cBlueDeep = float3(0.04, 0.37, 1.00);  // #0A5EFF Rich Electric Cobalt-Royal Blue heart\n" +
             "    float3 cBlueSky  = float3(0.18, 0.56, 1.00);  // #2E8FFF Luminous Blue right wing\n" +
@@ -158,8 +164,8 @@ final class OrbView extends View {
             "    baseCol = mix(baseCol, cLime,   clamp(wLime * 0.84, 0.0, 1.0));\n" +
             "    baseCol = mix(baseCol, cYellow, clamp(wLeft * 1.28, 0.0, 1.0));\n" +
             "\n" +
-            "    // World-space dual glossy studio reflections glide realistically across the turning glass shoulders!\n" +
-            "    float3 lightDir = normalize(float3(0.42, -0.48, 0.77));\n" +
+            "    // World-space dual glossy studio reflections glide realistically across the turning & tilted glass shoulders!\n" +
+            "    float3 lightDir = normalize(float3(0.42 - uTilt.x * 0.45, -0.48 - uTilt.y * 0.40, 0.77));\n" +
             "    float diff = 0.92 + 0.12 * max(0.0, dot(n, lightDir));\n" +
             "\n" +
             "    float bandUR = smoothstep(0.035, 0.095, depth) * (1.0 - smoothstep(0.115, 0.215, depth));\n" +
@@ -179,9 +185,10 @@ final class OrbView extends View {
             "\n" +
             "    // vega-spark-cast-glow: 3 true DOWNWARD cast pools (Gold left · Emerald center · Royal Blue right)\n" +
             "    // Keeps space above the top red tip pure pitch black (#000000), exactly like Google's hero asset!\n" +
-            "    float gGold  = vegaGlowFalloff(length((uv - float2(-0.52, 0.36)) * float2(1.0, 1.05)) / 1.12);\n" +
-            "    float gGreen = vegaGlowFalloff(length((uv - float2(-0.02, 0.76)) * float2(1.1, 0.95)) / 1.15);\n" +
-            "    float gBlue  = vegaGlowFalloff(length((uv - float2( 0.56, 0.42)) * float2(0.95, 1.0)) / 1.24);\n" +
+            "    float2 glowUv = uv - tiltShift * 0.85;\n" +
+            "    float gGold  = vegaGlowFalloff(length((glowUv - float2(-0.52, 0.36)) * float2(1.0, 1.05)) / 1.12);\n" +
+            "    float gGreen = vegaGlowFalloff(length((glowUv - float2(-0.02, 0.76)) * float2(1.1, 0.95)) / 1.15);\n" +
+            "    float gBlue  = vegaGlowFalloff(length((glowUv - float2( 0.56, 0.42)) * float2(0.95, 1.0)) / 1.24);\n" +
             "    float glowBoost = 0.44 + 0.18 * uEnergy + 0.06 * sin(uTime * 1.55);\n" +
             "    float3 castGold  = float3(0.96, 0.68, 0.08);\n" +
             "    float3 castGreen = float3(0.06, 0.78, 0.36);\n" +
@@ -232,17 +239,44 @@ final class OrbView extends View {
     private float rippleAmt = 0f;
     private float spinAccum = 0f;
     private float touchX = 0f, touchY = 0f;
+    private float tiltX = 0f, tiltY = 0f;
+    private float tiltVelX = 0f, tiltVelY = 0f;
+    private volatile float targetTiltX = 0f, targetTiltY = 0f;
+    private SensorManager sensorManager;
+    private boolean tiltListening = false;
     private ValueAnimator squishAnim;
     private ValueAnimator rippleAnim;
+
+    private final SensorEventListener tiltListener = new SensorEventListener() {
+        @Override public void onSensorChanged(SensorEvent event) {
+            if (event == null || event.values == null || event.values.length < 2) return;
+            float gx = event.values[0];
+            float gy = event.values[1];
+            targetTiltX = clamp(-gx / 6.2f, -1f, 1f);
+            targetTiltY = clamp((6.4f - gy) / 6.2f, -1f, 1f);
+        }
+        @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+    };
+
+    private static float clamp(float v, float lo, float hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (!running) return;
             long now = SystemClock.uptimeMillis();
-            float dt = Math.min(0.1f, Math.max(0f, (now - lastTickMs) / 1000f));
+            float dt = Math.min(0.05f, Math.max(0f, (now - lastTickMs) / 1000f));
             lastTickMs = now;
             energy += (targetEnergy - energy) * 0.14f;
             chargeAmt += (targetCharge - chargeAmt) * 0.10f;
+            // Spring-damped tilt response so the floating star feels buoyant and weighty
+            float ax = (targetTiltX - tiltX) * 42f - tiltVelX * 8.2f;
+            float ay = (targetTiltY - tiltY) * 42f - tiltVelY * 8.2f;
+            tiltVelX += ax * dt;
+            tiltVelY += ay * dt;
+            tiltX = clamp(tiltX + tiltVelX * dt, -1.25f, 1.25f);
+            tiltY = clamp(tiltY + tiltVelY * dt, -1.25f, 1.25f);
             if (state == State.CONNECTING) {
                 spinAccum = (spinAccum + dt * 0.85f) % (float) (Math.PI * 2.0);
                 rippleAmt = (rippleAmt + 0.028f) % 1.0f;
@@ -265,6 +299,7 @@ final class OrbView extends View {
     OrbView(Context c, float coreRadiusPx) {
         super(c);
         this.coreRadiusPx = coreRadiusPx;
+        this.sensorManager = c.getSystemService(SensorManager.class);
         try {
             shader = new RuntimeShader(AGSL_SRC);
             shaderPaint.setShader(shader);
@@ -309,12 +344,36 @@ final class OrbView extends View {
         rippleAnim.start();
     }
 
+    private void startTiltSensor() {
+        if (tiltListening || sensorManager == null) return;
+        Sensor s = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY);
+        if (s == null) s = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        if (s == null) return;
+        tiltListening = sensorManager.registerListener(tiltListener, s, SensorManager.SENSOR_DELAY_UI);
+    }
+
+    private void stopTiltSensor() {
+        if (!tiltListening || sensorManager == null) return;
+        sensorManager.unregisterListener(tiltListener);
+        tiltListening = false;
+        targetTiltX = 0f;
+        targetTiltY = 0f;
+        tiltVelX = 0f;
+        tiltVelY = 0f;
+    }
+
     private void updateLoop() {
         boolean shouldRun = active && isAttachedToWindow() && getVisibility() == VISIBLE && shader != null;
         if (shouldRun == running) return;
         running = shouldRun;
         removeCallbacks(tick);
-        if (running) { lastTickMs = SystemClock.uptimeMillis(); post(tick); }
+        if (running) {
+            startTiltSensor();
+            lastTickMs = SystemClock.uptimeMillis();
+            post(tick);
+        } else {
+            stopTiltSensor();
+        }
     }
 
     @Override
@@ -326,6 +385,7 @@ final class OrbView extends View {
     @Override
     protected void onDetachedFromWindow() {
         running = false;
+        stopTiltSensor();
         removeCallbacks(tick);
         if (squishAnim != null) { squishAnim.cancel(); squishAnim = null; }
         if (rippleAnim != null) { rippleAnim.cancel(); rippleAnim = null; }
@@ -367,6 +427,7 @@ final class OrbView extends View {
         shader.setFloatUniform("uRipple", rippleAmt);
         shader.setFloatUniform("uSpin", spinAccum);
         shader.setFloatUniform("uTouch", touchX, touchY);
+        shader.setFloatUniform("uTilt", tiltX, tiltY);
         c.drawRect(0f, 0f, w, h, shaderPaint);
     }
 

@@ -2,6 +2,7 @@ package com.charm.launcher;
 
 import android.app.Notification;
 import android.app.ActivityOptions;
+import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
@@ -148,6 +149,50 @@ public class MediaListener extends NotificationListenerService {
             try { found.add(new Notice(s)); } catch (Exception ignored) {}  // unreadable extras: skip that one
         }
         return found;
+    }
+
+    /** Returns the newest active Gemini-specific notification, or null if none exist. Call off main thread. */
+    static Notice latestGeminiNotice() {
+        MediaListener s = instance;
+        if (s == null) return null;
+        StatusBarNotification[] all = active();
+        Set<String> groupsWithChildren = new HashSet<>();
+        for (StatusBarNotification n : all) {
+            if ((n.getNotification().flags & Notification.FLAG_GROUP_SUMMARY) == 0) {
+                groupsWithChildren.add(n.getGroupKey());
+            }
+        }
+        RankingMap ranks = null;
+        try { ranks = s.getCurrentRanking(); } catch (Exception ignored) {}
+        Ranking rank = new Ranking();
+        Notice newest = null;
+        for (StatusBarNotification n : all) {
+            try {
+                Notification no = n.getNotification();
+                if (Notification.CATEGORY_TRANSPORT.equals(no.category)) continue;
+                if ((no.flags & Notification.FLAG_GROUP_SUMMARY) != 0
+                        && groupsWithChildren.contains(n.getGroupKey())) continue;
+                String chId = no.getChannelId();
+                String chGroup = null;
+                String chName = null;
+                if (ranks != null && ranks.getRanking(n.getKey(), rank)) {
+                    if (rank.getImportance() <= NotificationManager.IMPORTANCE_MIN) continue;
+                    NotificationChannel ch = rank.getChannel();
+                    if (ch != null) {
+                        if (chId == null) chId = ch.getId();
+                        chGroup = ch.getGroup();
+                        chName = ch.getName() == null ? null : ch.getName().toString();
+                    }
+                }
+                Notice candidate = new Notice(n);
+                if (!GeminiNotice.isGemini(candidate.pkg, chId, chGroup, chName, candidate.title, candidate.text)) {
+                    continue;
+                }
+                if (GeminiNotice.bubbleText(candidate.title, candidate.text).isEmpty()) continue;
+                if (newest == null || candidate.when > newest.when) newest = candidate;
+            } catch (Exception ignored) {}
+        }
+        return newest;
     }
 
     /** Opens what a tap on it in the shade would. False when that isn't possible any more. */

@@ -283,7 +283,6 @@ final class HoneycombView extends View {
                     int nearest = Math.max(0, Math.min(Math.round(scrollPos), apps.size() - 1));
                     if (nearest != focus) {
                         focus = nearest;
-                        Haptics.play(getContext(), "detent");
                     }
                     invalidate();
                 }

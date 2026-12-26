@@ -12,10 +12,16 @@ import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
 import android.graphics.Outline;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
 import android.graphics.RadialGradient;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.drawable.Drawable;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
@@ -58,6 +64,7 @@ import java.util.concurrent.Executors;
  */
 public class MainActivity extends Activity implements HoneycombView.Listener, LockService.PressTarget {
     static final String GEMINI = "com.google.android.apps.bard";
+    static final String SPOTIFY = "com.spotify.music";
     static final String YT_MUSIC = "com.google.android.apps.youtube.music";
     static final String YOUTUBE = "com.google.android.youtube";
     static final String G_CLOCK = "com.google.android.deskclock";
@@ -76,6 +83,12 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
     private FrameLayout gridLayer, standLayer;
     private HoneycombView honeycomb;
     private OrbView orb, standOrb;
+    private LinearLayout geminiBubble;
+    private TextView geminiBubbleText;
+    private MediaListener.Notice geminiNotice;
+    private String lastBubbleKey, lastBubbleBody;
+    private String dismissedBubbleKey;
+    private long dismissedBubbleWhen;
     private TextView batteryText, eventText, alarmText, offline, standStatus;
     private LinearLayout mediaCard, idleQuickRow, leftRailPill, batteryTap;
     private ImageView mediaArt, mediaFallbackIcon, mediaPlayIcon, leftRailIcon;
@@ -93,8 +106,6 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
     private boolean alarmSilent = false;
     private boolean isCharging = false;
     private String standBatteryLabel = "Charging";
-    private int noticeCount = 0;
-    private String headphoneLabel = null;
     private boolean glancePending = false;
 
     private static final String BROWSER = "org.lineageos.jelly";
@@ -206,9 +217,9 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         @Override public void onAvailable(Network n) { online(true); }
         @Override public void onLost(Network n) { online(false); }
     };
-    private final Runnable countNotices = () -> bg.execute(() -> {
-        int n = MediaListener.count();
-        handler.post(() -> { noticeCount = n; refreshLeftRail(); });
+    private final Runnable refreshGeminiNotice = () -> bg.execute(() -> {
+        MediaListener.Notice n = MediaListener.latestGeminiNotice();
+        handler.post(() -> { if (resumed) updateGeminiBubble(n); });
     });
 
     private static final long SERVICE_WAIT_MS = 6000L;
@@ -269,10 +280,10 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         refreshLeftRail();
         LockService.observer = this::refreshLeftRail;
         MediaListener.observer = () -> {
-            handler.removeCallbacks(countNotices);
-            handler.postDelayed(countNotices, 200);
+            handler.removeCallbacks(refreshGeminiNotice);
+            handler.postDelayed(refreshGeminiNotice, 200);
         };
-        handler.post(countNotices);
+        handler.post(refreshGeminiNotice);
         ConnectivityManager cm = getSystemService(ConnectivityManager.class);
         online(cm.getActiveNetwork() != null);
         cm.registerDefaultNetworkCallback(network, handler);
@@ -292,7 +303,7 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         MediaListener.observer = null;
         LockService.observer = null;
         handler.removeCallbacks(serviceStillOff);
-        handler.removeCallbacks(countNotices);
+        handler.removeCallbacks(refreshGeminiNotice);
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(network);
         handler.removeCallbacks(showOffline);
         unregisterReceiver(batteryReceiver);
@@ -324,11 +335,9 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
     }
 
     /**
-     * Left pill in the bottom action bar adapts to the single most useful live state:
-     * 1. Buttons off (Amber restore pill)
-     * 2. Waiting notifications (Sapphire tonal pill with unread sky dot)
-     * 3. Connected headphones (Charcoal pill with sage icon + battery)
-     * 4. Quiet fallback (Aperture shortcut when media is active, or "Notices")
+     * Left pill in the bottom action bar stays a steady Inbox button that opens Android's
+     * notification drawer (unless Accessibility is off, in which case it offers recovery).
+     * Non-Gemini notifications are never surfaced on Home until Inbox is clicked or scrolled down.
      */
     private void refreshLeftRail() {
         leftRailPill.setOnLongClickListener(null);
@@ -342,45 +351,13 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
             leftRailPill.setOnClickListener(v -> turnOnButtonService());
             return;
         }
-        if (noticeCount > 0) {
-            Ui.morph(leftRailPill, Ui.PRIMARY_CONTAINER, rad, true);
-            leftRailIcon.setVisibility(View.VISIBLE);
-            leftRailIcon.setImageDrawable(getDrawable(R.drawable.ic_bell).mutate());
-            leftRailIcon.getDrawable().setTint(Ui.PRIMARY);
-            leftRailText.setText(noticeCount == 1 ? "1 new" : noticeCount + " new");
-            leftRailText.setTextColor(Ui.ON_PRIMARY_CONTAINER);
-            leftRailPill.setOnClickListener(v -> { Haptics.play(this, "tick"); openNotices(); });
-            return;
-        }
-        if (headphoneLabel != null) {
-            Ui.morph(leftRailPill, Ui.TILE, rad, true);
-            leftRailIcon.setVisibility(View.VISIBLE);
-            leftRailIcon.setImageDrawable(getDrawable(R.drawable.ic_headphones).mutate());
-            leftRailIcon.getDrawable().setTint(Ui.SECONDARY);
-            leftRailText.setText(headphoneLabel);
-            leftRailText.setTextColor(Ui.TEXT);
-            leftRailPill.setOnClickListener(v -> { Haptics.play(this, "tick"); openControlCenter(); });
-            return;
-        }
-        if (watched == null) {
-            // idleQuickRow already shows Camera, so bottom-left opens Notifications cleanly.
-            Ui.morph(leftRailPill, Ui.TILE, rad, true);
-            leftRailIcon.setVisibility(View.VISIBLE);
-            leftRailIcon.setImageDrawable(getDrawable(R.drawable.ic_bell).mutate());
-            leftRailIcon.getDrawable().setTint(Ui.TEXT_SUB);
-            leftRailText.setText("Inbox");
-            leftRailText.setTextColor(Ui.TEXT);
-            leftRailPill.setOnClickListener(v -> { Haptics.play(this, "tick"); openNotices(); });
-            return;
-        }
         Ui.morph(leftRailPill, Ui.TILE, rad, true);
         leftRailIcon.setVisibility(View.VISIBLE);
-        leftRailIcon.setImageDrawable(getDrawable(R.drawable.ic_camera).mutate());
+        leftRailIcon.setImageDrawable(getDrawable(R.drawable.ic_bell).mutate());
         leftRailIcon.getDrawable().setTint(Ui.PRIMARY);
-        leftRailText.setText("Camera");
-        leftRailPill.setOnLongClickListener(this::openSelfie);
+        leftRailText.setText("Inbox");
         leftRailText.setTextColor(Ui.TEXT);
-        leftRailPill.setOnClickListener(v -> { Haptics.play(this, "tick"); openCamera(); });
+        leftRailPill.setOnClickListener(v -> { Haptics.play(this, "tick"); openNotificationDrawer(); });
     }
 
     private boolean openSelfie(View v) {
@@ -447,26 +424,20 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         }
         if (!gridShowing) {
             if (dir > 0) {
-                showGrid(true);
-                Haptics.play(this, "detent");
+                Haptics.play(this, "tick");
+                openNotificationDrawer();
             } else if (Media.current(this) != null) {
                 openNowPlaying();
-            } else if (noticeCount > 0) {
-                openNotices();
             } else if (LockService.openRecents()) {
                 Haptics.play(this, "detent");
-            } else {
-                Haptics.play(this, "detent");
-                openNotices();
             }
             return true;
         }
         if (dir < 0 && honeycomb.atStart()) {
             showGrid(false);
-            Haptics.play(this, "tick");
             return true;
         }
-        if (honeycomb.step(dir)) Haptics.play(this, "detent");
+        honeycomb.step(dir);
         return true;
     }
 
@@ -514,11 +485,11 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
                 pullPreviewing = false;
                 resetWatchFacePull(true);
             }
-            if (touchY < Ui.sc(this, 120f) && down > thresh && down > 1.5f * dx) {
+            if (down > thresh && down > 1.35f * dx) {
                 swipeTaken = true;
                 cancelTouch(e);
                 Haptics.play(this, "tick");
-                openControlCenter();
+                openNotificationDrawer();
                 return true;
             }
         }
@@ -730,12 +701,56 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         alp.topMargin = Ui.sc(this, 4);
         col.addView(alarmText, alp);
 
-        // 4. Full-Width Living GPU AGSL Vega Hero Stage (80px core inside ~3.08x oversized bleed)
+        // 4. Full-Width Living GPU AGSL Vega Hero Stage + Gemini Speech Bubble
+        FrameLayout orbStage = new FrameLayout(this);
+        orbStage.setClipChildren(false);
+        orbStage.setClipToPadding(false);
+
         orb = new OrbView(this, Ui.sc(this, 80f));
         orb.setOnClickListener(v -> triggerGeminiLive());
         orb.setContentDescription("Open Gemini Live");
         Ui.noFocus(orb);
-        col.addView(orb, new LinearLayout.LayoutParams(-1, 0, 1f));
+        orbStage.addView(orb, new FrameLayout.LayoutParams(-1, -1));
+
+        int tailH = Ui.sc(this, 10);
+        geminiBubble = new LinearLayout(this);
+        geminiBubble.setOrientation(LinearLayout.HORIZONTAL);
+        geminiBubble.setGravity(Gravity.CENTER_VERTICAL);
+        geminiBubble.setBackground(new SpeechBubbleDrawable(
+                0xF0122640, Ui.withAlpha(Ui.PRIMARY, 0.55f),
+                Ui.sc(this, 20f), Ui.sc(this, 1.5f), Ui.sc(this, 18f), tailH));
+        geminiBubble.setPadding(Ui.sc(this, 14), Ui.sc(this, 9), Ui.sc(this, 10), Ui.sc(this, 9) + tailH);
+
+        ImageView bubbleSpark = Ui.icon(this, R.drawable.ic_sparkle, Ui.PRIMARY, Ui.sc(this, 18));
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(Ui.sc(this, 18), Ui.sc(this, 18));
+        spLp.rightMargin = Ui.sc(this, 8);
+        geminiBubble.addView(bubbleSpark, spLp);
+
+        geminiBubbleText = Ui.text(this, "", Ui.sc(this, 16f), Ui.MEDIUM, Ui.TEXT);
+        geminiBubbleText.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        geminiBubbleText.setMaxLines(2);
+        geminiBubbleText.setEllipsize(TextUtils.TruncateAt.END);
+        geminiBubble.addView(geminiBubbleText, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView bubbleDismiss = Ui.text(this, "\u00D7", Ui.sc(this, 20f), Ui.MEDIUM, Ui.TEXT_SUB);
+        bubbleDismiss.setPadding(Ui.sc(this, 8), Ui.sc(this, 2), Ui.sc(this, 4), Ui.sc(this, 2));
+        bubbleDismiss.setOnClickListener(v -> { Haptics.play(this, "tick"); dismissGeminiNotice(); });
+        Ui.noFocus(bubbleDismiss);
+        geminiBubble.addView(bubbleDismiss, new LinearLayout.LayoutParams(-2, -2));
+
+        geminiBubble.setOnClickListener(v -> { Haptics.play(this, "tick"); openGeminiNotice(); });
+        geminiBubble.setOnLongClickListener(v -> { Haptics.play(this, "tick"); dismissGeminiNotice(); return true; });
+        Ui.noFocus(geminiBubble);
+        Ui.springTouch(geminiBubble);
+        geminiBubble.setVisibility(View.GONE);
+
+        FrameLayout.LayoutParams bLp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        bLp.topMargin = Ui.sc(this, 2);
+        bLp.leftMargin = Ui.sc(this, 24);
+        bLp.rightMargin = Ui.sc(this, 24);
+        orbStage.addView(geminiBubble, bLp);
+
+        col.addView(orbStage, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         // 5. Two-Row Zero-Truncation Expressive Bento Dock
         LinearLayout dock = new LinearLayout(this);
@@ -805,7 +820,7 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         // Row A2: Idle Quick Duo (Music + Camera — shown cleanly when no media session is active)
         idleQuickRow = new LinearLayout(this);
         idleQuickRow.setOrientation(LinearLayout.HORIZONTAL);
-        View musicQuick = quickDockTile(R.drawable.ic_music, Ui.PRIMARY, "Music", "YT Music", () -> launch(YT_MUSIC));
+        View musicQuick = quickDockTile(R.drawable.ic_music, Ui.PRIMARY, "Music", "Spotify", () -> launch(SPOTIFY));
         View camQuick = quickDockTile(R.drawable.ic_camera, Ui.TERTIARY, "Camera", "Hold for selfie", this::openCamera);
         camQuick.setOnLongClickListener(this::openSelfie);
         idleQuickRow.addView(musicQuick, new LinearLayout.LayoutParams(0, cardH, 1f));
@@ -955,13 +970,6 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
             String alarm = Glance.nextAlarm(this);
             boolean silent = alarm != null && Glance.alarmIsSilent(this);
             String al = silent ? alarm + " · may not ring" : alarm;
-            Object[] hp = Glance.headphones(this);
-            String hpText = null;
-            if (hp != null) {
-                int level = (Integer) hp[1];
-                hpText = level >= 0 ? hp[0] + " · " + level + "%" : (String) hp[0];
-            }
-            final String nextHp = hpText;
             handler.post(() -> {
                 glancePending = false;
                 if (!resumed) return;
@@ -977,10 +985,6 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
                     alarmText.setBackground(Ui.rounded(silent ? Ui.AMBER_TONAL : Ui.TILE, Ui.sc(this, 18f)));
                     alarmText.setText(al == null ? "" : al);
                     alarmText.setVisibility(al == null ? View.GONE : View.VISIBLE);
-                }
-                if (!Objects.equals(nextHp, headphoneLabel)) {
-                    headphoneLabel = nextHp;
-                    refreshLeftRail();
                 }
             });
         });
@@ -1139,7 +1143,7 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         Intent main = new Intent(Intent.ACTION_MAIN, null);
         main.addCategory(Intent.CATEGORY_LAUNCHER);
         List<HoneycombView.App> first = new ArrayList<>(), rest = new ArrayList<>();
-        List<String> pinned = java.util.Arrays.asList(GEMINI, YT_MUSIC, YOUTUBE, CAMERA, G_CALENDAR, ETAR, G_CLOCK);
+        List<String> pinned = java.util.Arrays.asList(GEMINI, SPOTIFY, YT_MUSIC, YOUTUBE, CAMERA, G_CALENDAR, ETAR, G_CLOCK);
         Map<ComponentName, CachedIcon> fresh = new HashMap<>();
         for (ResolveInfo ri : pm.queryIntentActivities(main, 0)) {
             String pkg = ri.activityInfo.packageName;
@@ -1197,9 +1201,133 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         overridePendingTransition(R.anim.m3_up_in, R.anim.m3_hold);
     }
 
+    private void openNotificationDrawer() {
+        if (!LockService.openNotifications()) openNotices();
+    }
+
     private void openNotices() {
         startActivity(new Intent(this, NotificationsActivity.class));
         overridePendingTransition(R.anim.m3_up_in, R.anim.m3_hold);
+    }
+
+    private void updateGeminiBubble(MediaListener.Notice n) {
+        if (n != null && Objects.equals(n.key, dismissedBubbleKey) && n.when == dismissedBubbleWhen) {
+            n = null;
+        }
+        geminiNotice = n;
+        String body = n == null ? "" : GeminiNotice.bubbleText(n.title, n.text);
+        if (n == null || body.isEmpty()) {
+            lastBubbleKey = null;
+            lastBubbleBody = null;
+            if (geminiBubble.getVisibility() == View.VISIBLE) {
+                geminiBubble.animate().cancel();
+                geminiBubble.animate().alpha(0f).scaleX(0.86f).scaleY(0.86f).setDuration(160L)
+                        .setInterpolator(Ui.EMPHASIZED)
+                        .withEndAction(() -> geminiBubble.setVisibility(View.GONE)).start();
+            }
+            if (orb != null) {
+                orb.animate().translationY(0f).setDuration(220L).setInterpolator(Ui.EMPHASIZED).start();
+            }
+            return;
+        }
+        boolean changed = !Objects.equals(n.key, lastBubbleKey) || !Objects.equals(body, lastBubbleBody);
+        lastBubbleKey = n.key;
+        lastBubbleBody = body;
+        geminiBubbleText.setText(body);
+        if (geminiBubble.getVisibility() != View.VISIBLE || changed) {
+            geminiBubble.animate().cancel();
+            geminiBubble.setVisibility(View.VISIBLE);
+            geminiBubble.setAlpha(0f);
+            geminiBubble.setScaleX(0.86f);
+            geminiBubble.setScaleY(0.86f);
+            geminiBubble.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(260L)
+                    .setInterpolator(Ui.SPRING).start();
+        }
+        if (orb != null) {
+            orb.animate().translationY(Ui.sc(this, 18f)).setDuration(220L).setInterpolator(Ui.EMPHASIZED).start();
+        }
+    }
+
+    private void openGeminiNotice() {
+        MediaListener.Notice n = geminiNotice;
+        if (n == null) { launch(GEMINI); return; }
+        if (n.open == null || !MediaListener.open(this, n)) launch(GEMINI);
+        handler.postDelayed(refreshGeminiNotice, 250);
+    }
+
+    private void dismissGeminiNotice() {
+        MediaListener.Notice n = geminiNotice;
+        if (n != null) {
+            dismissedBubbleKey = n.key;
+            dismissedBubbleWhen = n.when;
+            if (n.clearable) {
+                bg.execute(() -> MediaListener.dismiss(java.util.Collections.singletonList(n)));
+            }
+        }
+        updateGeminiBubble(null);
+    }
+
+    /** Rounded Material 3 speech bubble with a downward tail pointing at the floating Gemini star. */
+    private static final class SpeechBubbleDrawable extends Drawable {
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+        private final RectF box = new RectF();
+        private final float radius, strokeW, tailW, tailH;
+
+        SpeechBubbleDrawable(int fillColor, int strokeColor, float radius, float strokeW, float tailW, float tailH) {
+            this.radius = radius;
+            this.strokeW = strokeW;
+            this.tailW = tailW;
+            this.tailH = tailH;
+            fill.setStyle(Paint.Style.FILL);
+            fill.setColor(fillColor);
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeWidth(strokeW);
+            stroke.setStrokeJoin(Paint.Join.ROUND);
+            stroke.setColor(strokeColor);
+        }
+
+        @Override
+        protected void onBoundsChange(Rect b) {
+            float halfS = strokeW * 0.5f;
+            float left = b.left + halfS;
+            float top = b.top + halfS;
+            float right = b.right - halfS;
+            float bottom = Math.max(top + radius * 2f, b.bottom - tailH - halfS);
+            float cx = (left + right) * 0.5f;
+            float r = Math.min(radius, Math.min((right - left) * 0.5f, (bottom - top) * 0.5f));
+            float tw = Math.min(tailW * 0.5f, Math.max(4f, (right - left) * 0.5f - r - 2f));
+
+            path.reset();
+            path.moveTo(left + r, top);
+            path.lineTo(right - r, top);
+            box.set(right - 2f * r, top, right, top + 2f * r);
+            path.arcTo(box, 270f, 90f, false);
+            path.lineTo(right, bottom - r);
+            box.set(right - 2f * r, bottom - 2f * r, right, bottom);
+            path.arcTo(box, 0f, 90f, false);
+            path.lineTo(cx + tw, bottom);
+            path.lineTo(cx, bottom + tailH);
+            path.lineTo(cx - tw, bottom);
+            path.lineTo(left + r, bottom);
+            box.set(left, bottom - 2f * r, left + 2f * r, bottom);
+            path.arcTo(box, 90f, 90f, false);
+            path.lineTo(left, top + r);
+            box.set(left, top, left + 2f * r, top + 2f * r);
+            path.arcTo(box, 180f, 90f, false);
+            path.close();
+        }
+
+        @Override
+        public void draw(Canvas c) {
+            c.drawPath(path, fill);
+            c.drawPath(path, stroke);
+        }
+
+        @Override public void setAlpha(int alpha) { fill.setAlpha(alpha); stroke.setAlpha(alpha); }
+        @Override public void setColorFilter(ColorFilter cf) { fill.setColorFilter(cf); stroke.setColorFilter(cf); }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 
     private void openRecents() {

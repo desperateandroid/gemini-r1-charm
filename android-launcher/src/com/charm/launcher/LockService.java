@@ -171,6 +171,12 @@ public class LockService extends AccessibilityService {
         return s != null && s.performGlobalAction(GLOBAL_ACTION_RECENTS);
     }
 
+    /** Opens Android's system notification drawer (shade). Returns false if the service is not running. */
+    static boolean openNotifications() {
+        LockService s = instance;
+        return s != null && s.performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
+    }
+
     static boolean isRunning() { return instance != null; }
 
     private static void changed() {
