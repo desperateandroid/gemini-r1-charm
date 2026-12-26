@@ -23,9 +23,14 @@ public final class PocketActivity extends Activity implements LockService.PressT
     private int focus, generation, minutes = 5, hour = 7, minute;
     private long started, elapsed;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private OrientationHelper orientHelper;
+    private IdleReturnHelper idleReturn;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        OrientationHelper.applyLast(this);
+        orientHelper = new OrientationHelper(this, null);
+        idleReturn = new IdleReturnHelper(() -> { if (!isFinishing()) finish(); });
         source = getIntent().getStringExtra("source");
         agenda = MainActivity.ETAR.equals(source) || MainActivity.G_CALENDAR.equals(source);
         LinearLayout root = new LinearLayout(this);
@@ -47,12 +52,21 @@ public final class PocketActivity extends Activity implements LockService.PressT
 
     @Override protected void onResume() {
         super.onResume();
+        if (orientHelper != null) orientHelper.start();
+        if (idleReturn != null) idleReturn.start();
         getWindow().getInsetsController().hide(WindowInsets.Type.systemBars());
         LockService.pressTarget = this;
         if (agenda) agenda(); else clock();
     }
 
+    @Override public void onUserInteraction() {
+        super.onUserInteraction();
+        if (idleReturn != null) idleReturn.bump();
+    }
+
     @Override protected void onPause() {
+        if (idleReturn != null) idleReturn.stop();
+        if (orientHelper != null) orientHelper.stop();
         generation++;
         handler.removeCallbacksAndMessages(null);
         if (LockService.pressTarget == this) LockService.pressTarget = null;

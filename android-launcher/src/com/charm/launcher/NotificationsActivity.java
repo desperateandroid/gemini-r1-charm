@@ -62,6 +62,8 @@ public class NotificationsActivity extends Activity implements LockService.Press
     private String lastListSig = null;
     private boolean fingerScrolled = false;
     private float downX, downY;
+    private OrientationHelper orientHelper;
+    private IdleReturnHelper idleReturn;
 
     private static final class Card {
         final MediaListener.Notice n;
@@ -198,6 +200,9 @@ public class NotificationsActivity extends Activity implements LockService.Press
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        OrientationHelper.applyLast(this);
+        orientHelper = new OrientationHelper(this, null);
+        idleReturn = new IdleReturnHelper(() -> { if (!isFinishing()) finish(); });
         setContentView(build());
         registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF));
     }
@@ -222,12 +227,22 @@ public class NotificationsActivity extends Activity implements LockService.Press
             c.hide(WindowInsets.Type.systemBars());
             c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
         }
+        if (orientHelper != null) orientHelper.start();
+        if (idleReturn != null) idleReturn.start();
         MediaListener.observer = changed;
         handler.post(load);
     }
 
     @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        if (idleReturn != null) idleReturn.bump();
+    }
+
+    @Override
     protected void onPause() {
+        if (idleReturn != null) idleReturn.stop();
+        if (orientHelper != null) orientHelper.stop();
         resumed = false;
         if (LockService.pressTarget == this) LockService.pressTarget = null;
         if (MediaListener.observer == changed) MediaListener.observer = null;

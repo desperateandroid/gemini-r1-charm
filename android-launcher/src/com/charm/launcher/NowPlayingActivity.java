@@ -56,6 +56,8 @@ public class NowPlayingActivity extends Activity implements LockService.PressTar
     private boolean scrubbing;
     private boolean stateShownOnce;
     private float downX, downY;
+    private OrientationHelper orientHelper;
+    private IdleReturnHelper idleReturn;
 
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
@@ -76,6 +78,9 @@ public class NowPlayingActivity extends Activity implements LockService.PressTar
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        OrientationHelper.applyLast(this);
+        orientHelper = new OrientationHelper(this, null);
+        idleReturn = new IdleReturnHelper(() -> { if (!isFinishing()) finish(); });
         sessions = getSystemService(MediaSessionManager.class);
         audio = getSystemService(AudioManager.class);
         setContentView(build());
@@ -320,6 +325,8 @@ public class NowPlayingActivity extends Activity implements LockService.PressTar
     @Override
     protected void onResume() {
         super.onResume();
+        if (orientHelper != null) orientHelper.start();
+        if (idleReturn != null) idleReturn.start();
         resumed = true;
         LockService.pressTarget = this;
         WindowInsetsController c = getWindow().getInsetsController();
@@ -333,7 +340,15 @@ public class NowPlayingActivity extends Activity implements LockService.PressTar
     }
 
     @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        if (idleReturn != null) idleReturn.bump();
+    }
+
+    @Override
     protected void onPause() {
+        if (idleReturn != null) idleReturn.stop();
+        if (orientHelper != null) orientHelper.stop();
         if (LockService.pressTarget == this) LockService.pressTarget = null;
         try { sessions.removeOnActiveSessionsChangedListener(sessionsChanged); } catch (Exception ignored) {}
         resumed = false;

@@ -12,12 +12,57 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.provider.CalendarContract;
 import android.text.format.DateFormat;
+import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.List;
 
 /** Small reads for the watch face. Called off the main thread, only while the watch face is visible. */
 final class Glance {
     private Glance() {}
+
+    static final class EventItem {
+        final String timeLabel, title;
+        EventItem(String timeLabel, String title) { this.timeLabel = timeLabel; this.title = title; }
+    }
+
+    /** Returns up to maxCount upcoming calendar events in the next 48 hours for Dock Mode. */
+    static List<EventItem> upcomingEvents(Context c, int maxCount) {
+        List<EventItem> out = new ArrayList<>();
+        if (c.checkSelfPermission(android.Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            return out;
+        }
+        long now = System.currentTimeMillis();
+        String[] cols = {CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN,
+                CalendarContract.Instances.END, CalendarContract.Instances.ALL_DAY};
+        Uri.Builder ub = CalendarContract.Instances.CONTENT_URI.buildUpon();
+        ContentUris.appendId(ub, now);
+        ContentUris.appendId(ub, now + 48 * 3600_000L);
+        String sel = "(" + CalendarContract.Instances.STATUS + " IS NULL OR " + CalendarContract.Instances.STATUS + "!="
+                + CalendarContract.Events.STATUS_CANCELED + ") AND (" + CalendarContract.Instances.SELF_ATTENDEE_STATUS
+                + " IS NULL OR " + CalendarContract.Instances.SELF_ATTENDEE_STATUS + "!="
+                + CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED + ")"
+                + " AND " + CalendarContract.Instances.VISIBLE + "=1";
+        try (Cursor cur = c.getContentResolver().query(ub.build(), cols, sel, null, CalendarContract.Instances.BEGIN + " ASC")) {
+            while (cur != null && cur.moveToNext() && out.size() < maxCount) {
+                long begin = cur.getLong(1), end = cur.getLong(2);
+                boolean allDay = cur.getInt(3) != 0;
+                if (end <= now) continue;
+                String title = cur.getString(0) == null ? "Event" : cur.getString(0);
+                String when;
+                if (allDay) {
+                    String dp = dayPrefix(now, begin);
+                    when = dp.isEmpty() ? "Today · All day" : dp.trim() + " · All day";
+                } else if (begin <= now) {
+                    when = "Now";
+                } else {
+                    when = dayPrefix(now, begin) + DateFormat.getTimeFormat(c).format(new Date(begin));
+                }
+                out.add(new EventItem(when, title));
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
 
     private static final long ONGOING_GRACE_MS = 30 * 60_000L;
 

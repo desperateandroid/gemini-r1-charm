@@ -3,6 +3,7 @@ package com.charm.launcher;
 import android.accounts.Account;
 import android.accounts.AccountManager;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
@@ -35,11 +36,13 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -49,6 +52,7 @@ import java.util.List;
  * and native in-Charm Bluetooth Audio & Wi-Fi sheets so routine checks stay inside Charm UI.
  */
 public class ControlCenterActivity extends Activity implements LockService.PressTarget {
+    static final String EXTRA_OPEN_SHEET = "open_sheet";
     private static final int[] TIMEOUTS_MS = {15_000, 30_000, 60_000, 120_000};
 
     private AudioManager am;
@@ -65,9 +69,12 @@ public class ControlCenterActivity extends Activity implements LockService.Press
     private final List<TextView> sheetActionBtns = new ArrayList<>();
     private final List<Runnable> sheetActionRuns = new ArrayList<>();
     private int sheetFocus = 0;
+    private String activeSheetTag = null;
     private String googleAccount = null;
     private boolean askedWriteSettings;
     private boolean tilesShownOnce;
+    private OrientationHelper orientHelper;
+    private IdleReturnHelper idleReturn;
 
     private final BroadcastReceiver radioReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) { refreshTiles(); }
@@ -86,6 +93,9 @@ public class ControlCenterActivity extends Activity implements LockService.Press
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        OrientationHelper.applyLast(this);
+        orientHelper = new OrientationHelper(this, null);
+        idleReturn = new IdleReturnHelper(() -> { if (!isFinishing()) finish(); });
         am = getSystemService(AudioManager.class);
         registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF));
 
@@ -121,8 +131,19 @@ public class ControlCenterActivity extends Activity implements LockService.Press
         Ui.noFocus(timeoutPill);
         Ui.springTouch(timeoutPill);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-2, -2);
-        tlp.rightMargin = Ui.sc(this, 12);
+        tlp.rightMargin = Ui.sc(this, 8);
         header.addView(timeoutPill, tlp);
+
+        TextView dockPill = Ui.text(this, "Dock", Ui.sc(this, 17f), Ui.MEDIUM, Ui.PRIMARY);
+        dockPill.setBackground(Ui.rounded(Ui.TILE, Ui.sc(this, 22f)));
+        dockPill.setPadding(Ui.sc(this, 14), Ui.sc(this, 10), Ui.sc(this, 14), Ui.sc(this, 10));
+        dockPill.setMinimumHeight(Ui.sc(this, 44));
+        dockPill.setOnClickListener(v -> { Haptics.play(this, "tick"); showDockSheet(); });
+        Ui.noFocus(dockPill);
+        Ui.springTouch(dockPill);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-2, -2);
+        dlp.rightMargin = Ui.sc(this, 10);
+        header.addView(dockPill, dlp);
 
         batteryGlyph = new BatteryGlyph(this);
         header.addView(batteryGlyph, new LinearLayout.LayoutParams(Ui.sc(this, 24), Ui.sc(this, 13)));
@@ -229,10 +250,17 @@ public class ControlCenterActivity extends Activity implements LockService.Press
         aclp.topMargin = Ui.sc(this, 14);
         stack.addView(bottomRow, aclp);
 
-        // Clean architectural vertical balance (zero kiosk instruction footer!)
-        root.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 0.7f));
-        root.addView(stack, new LinearLayout.LayoutParams(-1, -2));
-        root.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1.0f));
+        // Scrollable stack so Controls also fit comfortably in 640x480 landscape
+        ScrollView bodyScroll = new ScrollView(this);
+        bodyScroll.setVerticalScrollBarEnabled(false);
+        bodyScroll.setFillViewport(true);
+        LinearLayout bodyWrap = new LinearLayout(this);
+        bodyWrap.setOrientation(LinearLayout.VERTICAL);
+        bodyWrap.setGravity(Gravity.CENTER_VERTICAL);
+        bodyWrap.setPadding(0, Ui.sc(this, 8), 0, Ui.sc(this, 8));
+        bodyWrap.addView(stack, new LinearLayout.LayoutParams(-1, -2));
+        bodyScroll.addView(bodyWrap, new FrameLayout.LayoutParams(-1, -2));
+        root.addView(bodyScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         outer.addView(root, new FrameLayout.LayoutParams(-1, -1));
 
         // Native In-Charm Bottom Sheet Overlay (Bluetooth Audio & Wi-Fi)
@@ -258,11 +286,33 @@ public class ControlCenterActivity extends Activity implements LockService.Press
         setContentView(outer);
         h.setText("‹ Controls");
         h.setOnClickListener(v -> finish());
-        targets = new View[]{h, timeoutPill, wifiTile, btTile, volume.slider,
+        targets = new View[]{h, timeoutPill, dockPill, wifiTile, btTile, volume.slider,
                 brightness.slider, camTile, sleepTile, accountTile, buttonTile};
         focusTile(0);
         WindowInsetsController ctrl = getWindow().getInsetsController();
         if (ctrl != null) ctrl.hide(WindowInsets.Type.systemBars());
+        String restoreSheet = savedInstanceState != null ? savedInstanceState.getString("active_sheet")
+                : getIntent().getStringExtra(EXTRA_OPEN_SHEET);
+        if (restoreSheet != null) {
+            final String tag = restoreSheet;
+            outer.post(() -> reopenSheet(tag));
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (isSheetOpen() && activeSheetTag != null) {
+            outState.putString("active_sheet", activeSheetTag);
+        }
+    }
+
+    private void reopenSheet(String tag) {
+        if ("dock".equals(tag)) showDockSheet();
+        else if ("button".equals(tag)) showButtonSheet();
+        else if ("wifi".equals(tag)) showWifiSheet();
+        else if ("bt".equals(tag)) showBluetoothSheet();
+        else if ("account".equals(tag)) showAccountSheet();
     }
 
     // ---- Native In-Charm Sheets (Wi-Fi, Bluetooth Audio & Unified Google Account) -------------
@@ -341,8 +391,147 @@ public class ControlCenterActivity extends Activity implements LockService.Press
         if (buttonSub != null) buttonSub.setText(PowerButtonPrefs.shortSummary(this));
     }
 
+    private void showDockSheet() {
+        resetSheetState();
+        activeSheetTag = "dock";
+        addSheetHeader("Dock Mode");
+
+        ScrollView sc = new ScrollView(this);
+        sc.setVerticalScrollBarEnabled(false);
+        LinearLayout inner = new LinearLayout(this);
+        inner.setOrientation(LinearLayout.VERTICAL);
+
+        boolean clockOn = DockPrefs.isWidgetEnabled(this, DockPrefs.WIDGET_CLOCK);
+        boolean calOn = DockPrefs.isWidgetEnabled(this, DockPrefs.WIDGET_CALENDAR);
+        boolean wOn = DockPrefs.isWidgetEnabled(this, DockPrefs.WIDGET_WEATHER);
+        String city = DockPrefs.weatherCity(this);
+        String unit = DockPrefs.useFahrenheit(this) ? "°F" : "°C";
+
+        addSheetButtonTo(inner, "Clock + Alarm: " + (clockOn ? "On" : "Off"), () -> {
+            DockPrefs.toggleWidget(this, DockPrefs.WIDGET_CLOCK);
+            showDockSheet();
+        });
+        addSheetButtonTo(inner, "Calendar: " + (calOn ? "On" : "Off"), () -> {
+            DockPrefs.toggleWidget(this, DockPrefs.WIDGET_CALENDAR);
+            showDockSheet();
+        });
+        addSheetButtonTo(inner, "Weather: " + (wOn ? "On" : "Off"), () -> {
+            DockPrefs.toggleWidget(this, DockPrefs.WIDGET_WEATHER);
+            showDockSheet();
+        });
+        addSheetButtonTo(inner, "Auto-cycle: " + DockPrefs.cycleLabel(DockPrefs.cycleMinutes(this)), () -> {
+            DockPrefs.nextCycleMinutes(this);
+            showDockSheet();
+        });
+        addSheetButtonTo(inner, "Weather city: " + (city.isEmpty() ? "Set location" : city), this::promptWeatherCity);
+        addSheetButtonTo(inner, "Units: " + unit, () -> {
+            DockPrefs.toggleFahrenheit(this);
+            showDockSheet();
+        });
+        addSheetButtonTo(inner, "Keep awake: " + DockPrefs.awakeLabel(DockPrefs.awakeMode(this)), () -> {
+            DockPrefs.nextAwakeMode(this);
+            showDockSheet();
+        });
+        addSheetButtonTo(inner, "Preview Dock Mode", () -> {
+            hideSheet();
+            startSafely(new Intent(this, MainActivity.class)
+                    .putExtra(MainActivity.EXTRA_PREVIEW_DOCK, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP));
+            finish();
+        });
+
+        sc.addView(inner);
+        sheetScroll = sc;
+        int maxH = Math.min(Ui.sc(this, 360), getResources().getDisplayMetrics().heightPixels * 56 / 100);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, maxH);
+        slp.topMargin = Ui.sc(this, 10);
+        sheetCard.addView(sc, slp);
+        openSheet();
+    }
+
+    private void addSheetButtonTo(LinearLayout parent, String label, Runnable action) {
+        TextView b = Ui.text(this, label, Ui.sc(this, 17f), Ui.BOLD, Ui.ON_PRIMARY);
+        b.setSingleLine(true);
+        b.setEllipsize(TextUtils.TruncateAt.END);
+        b.setPadding(Ui.sc(this, 16), 0, Ui.sc(this, 16), 0);
+        b.setBackground(Ui.rounded(Ui.PRIMARY, Ui.sc(this, 24f)));
+        b.setOnClickListener(v -> { Haptics.play(this, "tick"); action.run(); });
+        Ui.noFocus(b);
+        Ui.springTouch(b);
+        sheetActionBtns.add(b);
+        sheetActionRuns.add(action);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Ui.sc(this, 48));
+        lp.topMargin = Ui.sc(this, parent.getChildCount() == 0 ? 4 : 9);
+        parent.addView(b, lp);
+    }
+
+    private void promptWeatherCity() {
+        final EditText input = new EditText(this);
+        input.setHint("City name or ZIP (e.g. Tampa, 33601)");
+        input.setText(DockPrefs.weatherCity(this));
+        input.setSingleLine(true);
+        new AlertDialog.Builder(this)
+                .setTitle("Weather location")
+                .setMessage("Enter any city name or ZIP code worldwide.")
+                .setView(input)
+                .setPositiveButton("Search", (d, w) -> {
+                    final String q = input.getText().toString().trim();
+                    if (q.isEmpty()) return;
+                    Toast.makeText(this, "Searching " + q + "…", Toast.LENGTH_SHORT).show();
+                    new Thread(() -> {
+                        WeatherClient.SearchResult res = WeatherClient.searchCities(q);
+                        runOnUiThread(() -> {
+                            if (isFinishing()) return;
+                            if (res.networkBlocked) {
+                                showNetworkBlockedDialog();
+                            } else if (res.cities.isEmpty()) {
+                                Toast.makeText(this, res.error == null ? "City not found" : res.error,
+                                        Toast.LENGTH_LONG).show();
+                            } else if (res.cities.size() == 1) {
+                                selectWeatherCity(res.cities.get(0));
+                            } else {
+                                showCityPicker(res.cities);
+                            }
+                        });
+                    }, "CharmGeocode").start();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showCityPicker(List<WeatherClient.CityOption> cities) {
+        String[] labels = new String[cities.size()];
+        for (int i = 0; i < cities.size(); i++) labels[i] = cities.get(i).label;
+        new AlertDialog.Builder(this)
+                .setTitle("Choose city")
+                .setItems(labels, (d, which) -> selectWeatherCity(cities.get(which)))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void selectWeatherCity(WeatherClient.CityOption opt) {
+        DockPrefs.saveLocation(this, opt.label, opt.lat, opt.lon);
+        Toast.makeText(this, "Weather set to " + opt.label, Toast.LENGTH_SHORT).show();
+        if (isSheetOpen()) showDockSheet();
+        new Thread(() -> WeatherClient.fetch(getApplicationContext(), true), "CharmWeatherFetch").start();
+    }
+
+    private void showNetworkBlockedDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("Allow network access")
+                .setMessage("LineageOS has network access turned off for Gemini Charm. Open App info → Mobile data & Wi-Fi → Allow network access.")
+                .setPositiveButton("Open App info", (d, w) -> {
+                    Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + getPackageName()));
+                    startSafely(i);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     private void showButtonSheet() {
         resetSheetState();
+        activeSheetTag = "button";
         addSheetHeader("Side Button");
         PowerButtonPrefs.applySystemGestures(this);
 
@@ -442,6 +631,7 @@ public class ControlCenterActivity extends Activity implements LockService.Press
 
     private void showAccountSheet() {
         resetSheetState();
+        activeSheetTag = "account";
         addSheetHeader("Google Account");
 
         boolean signedIn = googleAccount != null && !googleAccount.isEmpty();
@@ -497,6 +687,7 @@ public class ControlCenterActivity extends Activity implements LockService.Press
 
     private void showBluetoothSheet() {
         resetSheetState();
+        activeSheetTag = "bt";
         addSheetHeader("Bluetooth Audio");
 
         BluetoothAdapter bt = bluetoothAdapter();
@@ -551,6 +742,7 @@ public class ControlCenterActivity extends Activity implements LockService.Press
 
     private void showWifiSheet() {
         resetSheetState();
+        activeSheetTag = "wifi";
         addSheetHeader("Wi-Fi");
 
         WifiManager wifi = getSystemService(WifiManager.class);
@@ -676,6 +868,7 @@ public class ControlCenterActivity extends Activity implements LockService.Press
 
     private void hideSheet() {
         if (!isSheetOpen()) return;
+        activeSheetTag = null;
         sheetScroll = null;
         sheetDoneBtn = null;
         sheetActionBtns.clear();
@@ -687,6 +880,8 @@ public class ControlCenterActivity extends Activity implements LockService.Press
     @Override
     protected void onResume() {
         super.onResume();
+        if (orientHelper != null) orientHelper.start();
+        if (idleReturn != null) idleReturn.start();
         LockService.pressTarget = this;
         askedWriteSettings = false;
         volume.refresh();
@@ -710,7 +905,15 @@ public class ControlCenterActivity extends Activity implements LockService.Press
     }
 
     @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        if (idleReturn != null) idleReturn.bump();
+    }
+
+    @Override
     protected void onPause() {
+        if (idleReturn != null) idleReturn.stop();
+        if (orientHelper != null) orientHelper.stop();
         if (LockService.pressTarget == this) LockService.pressTarget = null;
         super.onPause();
         unregisterReceiver(batteryReceiver);
@@ -739,6 +942,11 @@ public class ControlCenterActivity extends Activity implements LockService.Press
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        setIntent(intent);
+        if ("dock".equals(intent.getStringExtra(EXTRA_OPEN_SHEET))) {
+            showDockSheet();
+            return;
+        }
         if (isSheetOpen()) {
             hideSheet();
             return;

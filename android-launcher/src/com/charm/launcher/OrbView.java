@@ -13,7 +13,9 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.Display;
 import android.view.MotionEvent;
+import android.view.Surface;
 import android.view.View;
 import android.view.animation.OvershootInterpolator;
 
@@ -252,8 +254,18 @@ final class OrbView extends View {
             if (event == null || event.values == null || event.values.length < 2) return;
             float gx = event.values[0];
             float gy = event.values[1];
-            targetTiltX = clamp(-gx / 6.2f, -1f, 1f);
-            targetTiltY = clamp((6.4f - gy) / 6.2f, -1f, 1f);
+            Display disp = getDisplay();
+            int rot = disp == null ? Surface.ROTATION_0 : disp.getRotation();
+            if (rot == Surface.ROTATION_90) {
+                targetTiltX = clamp(-gy / 6.2f, -1f, 1f);
+                targetTiltY = clamp((6.4f - gx) / 6.2f, -1f, 1f);
+            } else if (rot == Surface.ROTATION_270) {
+                targetTiltX = clamp(gy / 6.2f, -1f, 1f);
+                targetTiltY = clamp((6.4f + gx) / 6.2f, -1f, 1f);
+            } else {
+                targetTiltX = clamp(-gx / 6.2f, -1f, 1f);
+                targetTiltY = clamp((6.4f - gy) / 6.2f, -1f, 1f);
+            }
         }
         @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
     };

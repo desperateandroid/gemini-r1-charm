@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.charm.launcher" android:versionCode="46" android:versionName="10.12">
+    package="com.charm.launcher" android:versionCode="51" android:versionName="10.17">
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
@@ -21,9 +23,10 @@
     </queries>
     <application android:label="Gemini Charm"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
-        <activity android:name=".PocketActivity" android:exported="false" android:screenOrientation="portrait" />
+        <activity android:name=".PocketActivity" android:exported="false" android:screenOrientation="unspecified" />
         <activity android:name=".MainActivity" android:exported="true"
-            android:launchMode="singleTask" android:screenOrientation="portrait">
+            android:launchMode="singleTask" android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
@@ -33,12 +36,12 @@
         </activity>
         <activity android:name=".ControlCenterActivity" android:exported="false"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
-            android:screenOrientation="portrait" android:excludeFromRecents="true" android:noHistory="true" />
+            android:screenOrientation="unspecified" android:excludeFromRecents="true" android:noHistory="true" />
         <activity android:name=".NowPlayingActivity" android:exported="false"
-            android:screenOrientation="portrait" android:excludeFromRecents="true"
+            android:screenOrientation="unspecified" android:excludeFromRecents="true"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
         <activity android:name=".NotificationsActivity" android:exported="false"
-            android:launchMode="singleTop" android:screenOrientation="portrait" android:excludeFromRecents="true"
+            android:launchMode="singleTop" android:screenOrientation="unspecified" android:excludeFromRecents="true"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
         <activity android:name=".VolumeActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"

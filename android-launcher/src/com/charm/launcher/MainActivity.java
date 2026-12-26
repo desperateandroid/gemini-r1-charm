@@ -7,8 +7,10 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -22,6 +24,11 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
@@ -31,6 +38,7 @@ import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Log;
@@ -42,6 +50,7 @@ import android.view.View;
 import android.view.ViewOutlineProvider;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -71,8 +80,10 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
     static final String G_CALENDAR = "com.google.android.calendar";
     static final String ETAR = "org.lineageos.etar";
     static final String CAMERA = "org.lineageos.aperture";
+    static final String EXTRA_PREVIEW_DOCK = "preview_dock";
     private static final String TAG = "CharmHome";
     private static final long REFRESH_MS = 30_000L;
+    private static final long ORIENT_HOLD_MS = 450L;
 
     private static volatile boolean resumed = false;
     private static volatile boolean gridShowing = false;
@@ -81,6 +92,7 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
     private HorizonBackdrop backdrop;
     private View watchFace;
     private FrameLayout gridLayer, standLayer;
+    private DockModeView dockLayer;
     private HoneycombView honeycomb;
     private OrbView orb, standOrb;
     private LinearLayout geminiBubble;
@@ -97,7 +109,34 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
     private BatteryGlyph batteryGlyph;
     private boolean appsDirty = false;
     private boolean standShowing = false;
+    private boolean dockShowing = false;
+    private boolean dockPreview = false;
     private boolean mediaShownOnce = false;
+    private IdleReturnHelper idleReturn;
+    private SensorManager orientSensorMgr;
+    private boolean orientListening = false;
+    private int currentOrient = DockPolicy.ORIENT_PORTRAIT;
+    private int pendingOrient = -1;
+    private long pendingOrientSinceMs = 0L;
+    private final SensorEventListener orientListener = new SensorEventListener() {
+        @Override public void onSensorChanged(SensorEvent e) {
+            if (e == null || e.values == null || e.values.length < 3 || !resumed || gridShowing) return;
+            int cand = DockPolicy.classifyOrientation(e.values[0], e.values[1], e.values[2], currentOrient);
+            if (cand < 0 || cand == currentOrient) { pendingOrient = -1; return; }
+            long now = SystemClock.uptimeMillis();
+            if (cand != pendingOrient) {
+                pendingOrient = cand;
+                pendingOrientSinceMs = now;
+                return;
+            }
+            if (now - pendingOrientSinceMs >= ORIENT_HOLD_MS) {
+                pendingOrient = -1;
+                dockPreview = false;
+                applyDockOrientation(cand);
+            }
+        }
+        @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+    };
     private MediaSessionManager sessions;
     private final ExecutorService bg = Executors.newSingleThreadExecutor();
     private int appsGeneration = 0;
@@ -244,12 +283,21 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         watchFace = buildWatchFace();
         gridLayer = buildGrid();
         standLayer = buildDeskStand();
+        dockLayer = buildDockMode();
         root.addView(watchFace);
         root.addView(gridLayer);
         root.addView(standLayer);
+        root.addView(dockLayer);
         setContentView(root);
         showGrid(false);
         showStand(false);
+        dockLayer.setVisibility(View.GONE);
+        idleReturn = new IdleReturnHelper(() -> {
+            if (!resumed) return;
+            if (gridShowing) showGrid(false);
+            if (standShowing) showStand(false);
+        });
+        orientSensorMgr = getSystemService(SensorManager.class);
         sessions = getSystemService(MediaSessionManager.class);
 
         IntentFilter pf = new IntentFilter();
@@ -274,8 +322,19 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         handler.removeCallbacks(resetOrbConnecting);
         showBattery(registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
         syncOrbState();
-        if (!gridShowing && !standShowing) { orb.setActive(true); orb.pulseOnWake(); }
-        if (standShowing && standOrb != null) { standOrb.setActive(true); standOrb.pulseOnWake(); }
+        if (!dockPreview && OrientationHelper.lastOrient != currentOrient) {
+            applyDockOrientation(OrientationHelper.lastOrient);
+        }
+        startOrientSensor();
+        if (dockShowing && dockLayer != null) {
+            dockLayer.setActive(true);
+            dockLayer.refreshData(bg);
+            updateDockKeepAwake();
+        } else {
+            if (!gridShowing && !standShowing) { orb.setActive(true); orb.pulseOnWake(); }
+            if (standShowing && standOrb != null) { standOrb.setActive(true); standOrb.pulseOnWake(); }
+        }
+        syncIdleReturn();
         try { sessions.addOnActiveSessionsChangedListener(sessionsChanged, Media.listener(this)); } catch (SecurityException ignored) {}
         if (appsDirty) loadApps();
         refreshLeftRail();
@@ -295,8 +354,12 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
     @Override
     protected void onPause() {
         resumed = false;
+        if (idleReturn != null) idleReturn.stop();
+        stopOrientSensor();
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (orb != null) orb.setActive(false);
         if (standOrb != null) standOrb.setActive(false);
+        if (dockLayer != null) dockLayer.setActive(false);
         if (LockService.pressTarget == this) LockService.pressTarget = null;
         handler.removeCallbacks(refresher);
         handler.removeCallbacks(resetOrbConnecting);
@@ -325,8 +388,10 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
     private void syncOrbState() {
         if (orb != null) orb.setState(isCharging ? OrbView.State.CHARGING : OrbView.State.IDLE);
         if (standOrb != null) standOrb.setState(OrbView.State.CHARGING);
+        if (dockLayer != null) dockLayer.syncOrbState(isCharging);
         if (backdrop != null) backdrop.setMood(isCharging);
         if (!isCharging && standShowing) showStand(false);
+        if (dockShowing) updateDockKeepAwake();
     }
 
     private void online(boolean yes) {
@@ -393,17 +458,35 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.getBooleanExtra(EXTRA_PREVIEW_DOCK, false)) {
+            dockPreview = true;
+            applyDockOrientation(DockPolicy.ORIENT_LANDSCAPE_LEFT);
+            return;
+        }
+        if (dockPreview) {
+            dockPreview = false;
+            applyDockOrientation(DockPolicy.ORIENT_PORTRAIT);
+        }
         showGrid(false);
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        hideSystemBars();
+    }
+
+    @Override
     public void onBackPressed() {
+        if (dockPreview) { dockPreview = false; applyDockOrientation(DockPolicy.ORIENT_PORTRAIT); return; }
         if (standShowing) { showStand(false); return; }
         if (gridShowing) showGrid(false);
     }
 
     @Override
     public boolean onPress() {
+        if (dockShowing) { triggerGeminiLive(); return true; }
         if (standShowing) { showStand(false); return true; }
         if (!gridShowing) return false;
         honeycomb.openFocused();
@@ -411,7 +494,27 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
     }
 
     @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        if (idleReturn != null) idleReturn.bump();
+    }
+
+    private void syncIdleReturn() {
+        if (idleReturn == null) return;
+        if (resumed && (gridShowing || standShowing)) idleReturn.start();
+        else idleReturn.stop();
+    }
+
+    private void adjustMainVolume(int dir) {
+        AudioManager am = getSystemService(AudioManager.class);
+        if (am == null) return;
+        int adj = dir < 0 ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER;
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, adj, AudioManager.FLAG_SHOW_UI);
+    }
+
+    @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        if (idleReturn != null) idleReturn.bump();
         if (e.getKeyCode() == KeyEvent.KEYCODE_F12 && !LockService.isRunning()) {
             if (e.getAction() == KeyEvent.ACTION_UP) { if (gridShowing) honeycomb.openFocused(); else turnOnButtonService(); }
             return true;
@@ -419,19 +522,16 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         int dir = Wheel.direction(e);
         if (dir == 0) return super.dispatchKeyEvent(e);
         if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
+        if (dockShowing) {
+            adjustMainVolume(dir);
+            return true;
+        }
         if (standShowing) {
             stepStandBrightness(dir);
             return true;
         }
         if (!gridShowing) {
-            if (dir > 0) {
-                Haptics.play(this, "tick");
-                openNotificationDrawer();
-            } else if (Media.current(this) != null) {
-                openNowPlaying();
-            } else if (LockService.openRecents()) {
-                Haptics.play(this, "detent");
-            }
+            adjustMainVolume(dir);
             return true;
         }
         if (dir < 0 && honeycomb.atStart()) {
@@ -451,7 +551,7 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             touchX = e.getX(); touchY = e.getY();
-            swipeTracking = !gridShowing && !standShowing;
+            swipeTracking = !gridShowing && !standShowing && !dockShowing;
             swipeTaken = false;
             pullPreviewing = false;
         }
@@ -550,6 +650,7 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
             honeycomb.reset();
             if (orb != null && resumed && !standShowing) { orb.setActive(true); orb.pulseOnWake(); }
         }
+        syncIdleReturn();
     }
 
     private void showStand(boolean show) {
@@ -567,6 +668,7 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
             standLayer.setVisibility(View.GONE);
             if (orb != null && resumed && !gridShowing) orb.setActive(true);
         }
+        syncIdleReturn();
     }
 
     /** Adjusts display brightness smoothly with the physical wheel while in Desk Stand mode. */
@@ -601,10 +703,93 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
 
     private void triggerGeminiLive() {
         Haptics.play(this, "ptt_start");
-        orb.setState(OrbView.State.CONNECTING);
+        if (orb != null) orb.setState(OrbView.State.CONNECTING);
+        if (dockLayer != null) dockLayer.setOrbConnecting();
         handler.removeCallbacks(resetOrbConnecting);
         handler.postDelayed(resetOrbConnecting, 5000L);
         if (!LockService.openGeminiLive()) launch(GEMINI);
+    }
+
+    private void startOrientSensor() {
+        if (orientListening || orientSensorMgr == null) return;
+        Sensor s = orientSensorMgr.getDefaultSensor(Sensor.TYPE_GRAVITY);
+        if (s == null) s = orientSensorMgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        if (s == null) return;
+        pendingOrient = -1;
+        orientListening = orientSensorMgr.registerListener(orientListener, s, SensorManager.SENSOR_DELAY_UI);
+    }
+
+    private void stopOrientSensor() {
+        if (!orientListening || orientSensorMgr == null) return;
+        orientSensorMgr.unregisterListener(orientListener);
+        orientListening = false;
+        pendingOrient = -1;
+    }
+
+    private void applyDockOrientation(int orient) {
+        currentOrient = orient;
+        OrientationHelper.lastOrient = orient;
+        boolean landscape = DockPolicy.isLandscape(orient);
+        OrientationHelper.applyOrientation(this, orient);
+        showDock(landscape);
+    }
+
+    private void showDock(boolean show) {
+        if (dockShowing == show) return;
+        dockShowing = show;
+        dockLayer.animate().cancel();
+        if (show) {
+            if (gridShowing) showGrid(false);
+            if (standShowing) showStand(false);
+            if (orb != null) orb.setActive(false);
+            watchFace.setVisibility(View.GONE);
+            dockLayer.setVisibility(View.VISIBLE);
+            dockLayer.setAlpha(0f);
+            dockLayer.animate().alpha(1f).setDuration(240L).setInterpolator(Ui.EMPHASIZED).start();
+            dockLayer.setActive(true);
+            dockLayer.refreshData(bg);
+            updateDockKeepAwake();
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            dockLayer.setActive(false);
+            dockLayer.setVisibility(View.GONE);
+            watchFace.setVisibility(View.VISIBLE);
+            watchFace.setAlpha(0f);
+            watchFace.animate().alpha(1f).setDuration(200L).setInterpolator(Ui.EMPHASIZED).start();
+            if (orb != null && resumed && !gridShowing && !standShowing) {
+                orb.setActive(true);
+                orb.pulseOnWake();
+            }
+        }
+    }
+
+    private void updateDockKeepAwake() {
+        String mode = DockPrefs.awakeMode(this);
+        boolean keep = dockShowing && (DockPrefs.AWAKE_ALWAYS.equals(mode)
+                || (DockPrefs.AWAKE_CHARGING.equals(mode) && isCharging));
+        if (keep) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    private DockModeView buildDockMode() {
+        return new DockModeView(this, new DockModeView.Listener() {
+            @Override public void onInvokeGeminiLive() { triggerGeminiLive(); }
+            @Override public void onOpenClock() { launch(G_CLOCK); }
+            @Override public void onOpenCalendar() {
+                openCompact(getPackageManager().getLaunchIntentForPackage(G_CALENDAR) != null ? G_CALENDAR : ETAR);
+            }
+            @Override public void onOpenDockSettings() { openDockSettings(); }
+            @Override public void onRefreshWeather() { if (dockLayer != null) dockLayer.refreshWeatherNow(bg); }
+            @Override public void onOpenGeminiNotice() { openGeminiNotice(); }
+            @Override public void onDismissGeminiNotice() { dismissGeminiNotice(); }
+        });
+    }
+
+    private void openDockSettings() {
+        startActivity(new Intent(this, ControlCenterActivity.class)
+                .putExtra(ControlCenterActivity.EXTRA_OPEN_SHEET, "dock")
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        overridePendingTransition(R.anim.m3_down_in, R.anim.m3_hold);
     }
 
     // ---- Zero-Dead-Space Flagship Home -------------------------------------------------------
@@ -964,6 +1149,7 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
 
     private void refreshGlance() {
         refreshMediaCard();
+        if (dockShowing && dockLayer != null) dockLayer.refreshData(bg);
         if (glancePending) return;
         glancePending = true;
         bg.execute(() -> {
@@ -1091,6 +1277,9 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         standBatteryLabel = pct >= 100 ? "Charged · 100%" : "Charging · " + pct + "%";
         if (standStatus != null) {
             standStatus.setText(standBatteryLabel);
+        }
+        if (dockLayer != null) {
+            dockLayer.setBattery(pct, color, charging);
         }
         syncOrbState();
     }
@@ -1229,12 +1418,14 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
             if (orb != null) {
                 orb.animate().translationY(0f).setDuration(220L).setInterpolator(Ui.EMPHASIZED).start();
             }
+            if (dockLayer != null) dockLayer.setGeminiBubble(null);
             return;
         }
         boolean changed = !Objects.equals(n.key, lastBubbleKey) || !Objects.equals(body, lastBubbleBody);
         lastBubbleKey = n.key;
         lastBubbleBody = body;
         geminiBubbleText.setText(body);
+        if (dockLayer != null) dockLayer.setGeminiBubble(body);
         if (geminiBubble.getVisibility() != View.VISIBLE || changed) {
             geminiBubble.animate().cancel();
             geminiBubble.setVisibility(View.VISIBLE);
