@@ -65,6 +65,16 @@ public final class DockPolicyTest {
         assert DockPolicy.weatherMoodColor(73) == 0xFFC2E7FF;
         assert DockPolicy.weatherMoodColor(95) == 0xFF9B7BFF;
 
-        System.out.println("35 Dock policy assertions passed");
+        // Weather atmospheric orb styles
+        assert DockPolicy.weatherStyle(0) == DockPolicy.WEATHER_SUNNY;
+        assert DockPolicy.weatherStyle(1) == DockPolicy.WEATHER_SUNNY;
+        assert DockPolicy.weatherStyle(2) == DockPolicy.WEATHER_CLOUDY;
+        assert DockPolicy.weatherStyle(45) == DockPolicy.WEATHER_CLOUDY;
+        assert DockPolicy.weatherStyle(63) == DockPolicy.WEATHER_RAIN;
+        assert DockPolicy.weatherStyle(81) == DockPolicy.WEATHER_RAIN;
+        assert DockPolicy.weatherStyle(73) == DockPolicy.WEATHER_SNOW;
+        assert DockPolicy.weatherStyle(95) == DockPolicy.WEATHER_STORM;
+
+        System.out.println("43 Dock policy assertions passed");
     }
 }

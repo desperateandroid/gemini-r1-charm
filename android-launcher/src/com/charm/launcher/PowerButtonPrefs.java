@@ -20,6 +20,7 @@ final class PowerButtonPrefs {
     private static final String PREFS = "charm_button_prefs";
     private static final String KEY_LONG = "long_press_action";
     private static final String KEY_DOUBLE = "double_press_action";
+    private static final String KEY_HOME_ON_SLEEP = "home_on_sleep";
 
     static final String ACTION_LIVE = "live";
     static final String ACTION_VISION = "vision";
@@ -40,6 +41,16 @@ final class PowerButtonPrefs {
 
     static String getDoublePress(Context c) {
         return prefs(c).getString(KEY_DOUBLE, ACTION_VISION);
+    }
+
+    static boolean homeOnSleep(Context c) {
+        return prefs(c).getBoolean(KEY_HOME_ON_SLEEP, true);
+    }
+
+    static boolean toggleHomeOnSleep(Context c) {
+        boolean next = !homeOnSleep(c);
+        prefs(c).edit().putBoolean(KEY_HOME_ON_SLEEP, next).apply();
+        return next;
     }
 
     static String cycleLongPress(Context c) {

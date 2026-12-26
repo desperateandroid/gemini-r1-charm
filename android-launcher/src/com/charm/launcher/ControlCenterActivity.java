@@ -549,6 +549,7 @@ public class ControlCenterActivity extends Activity implements LockService.Press
         PowerButtonPrefs.applySystemGestures(this);
 
         boolean charmAssist = PowerButtonPrefs.isCharmAssistant(this);
+        boolean homeOnSleep = PowerButtonPrefs.homeOnSleep(this);
         String longAct = PowerButtonPrefs.getLongPress(this);
         String doubleAct = PowerButtonPrefs.getDoublePress(this);
 
@@ -557,7 +558,8 @@ public class ControlCenterActivity extends Activity implements LockService.Press
         info.setBackground(Ui.rounded(charmAssist ? Ui.PRIMARY_CONTAINER : Ui.TILE, Ui.sc(this, 22f)));
         info.setPadding(Ui.sc(this, 16), Ui.sc(this, 14), Ui.sc(this, 16), Ui.sc(this, 14));
 
-        TextView shortRow = Ui.text(this, "Short press · Sleep / Wake",
+        TextView shortRow = Ui.text(this,
+                homeOnSleep ? "Short press · Sleep (wakes to Home)" : "Short press · Sleep / Wake",
                 Ui.sc(this, 15f), Ui.MEDIUM, charmAssist ? Ui.ON_PRIMARY_CONTAINER : Ui.TEXT);
         shortRow.setGravity(Gravity.START);
         info.addView(shortRow);
@@ -574,17 +576,26 @@ public class ControlCenterActivity extends Activity implements LockService.Press
         ilp.topMargin = Ui.sc(this, 12);
         sheetCard.addView(info, ilp);
 
-        addSheetButton("Long press: " + PowerButtonPrefs.label(longAct), () -> {
+        ScrollView sc = new ScrollView(this);
+        sc.setVerticalScrollBarEnabled(false);
+        LinearLayout inner = new LinearLayout(this);
+        inner.setOrientation(LinearLayout.VERTICAL);
+
+        addSheetButtonTo(inner, "Return Home on sleep: " + (homeOnSleep ? "On" : "Off"), () -> {
+            PowerButtonPrefs.toggleHomeOnSleep(this);
+            showButtonSheet();
+        });
+        addSheetButtonTo(inner, "Long press: " + PowerButtonPrefs.label(longAct), () -> {
             PowerButtonPrefs.cycleLongPress(this);
             refreshButtonTile();
             showButtonSheet();
         });
-        addSheetButton("Double press: " + PowerButtonPrefs.label(doubleAct), () -> {
+        addSheetButtonTo(inner, "Double press: " + PowerButtonPrefs.label(doubleAct), () -> {
             PowerButtonPrefs.cycleDoublePress(this);
             refreshButtonTile();
             showButtonSheet();
         });
-        addSheetButton("Digital assistant settings", () -> {
+        addSheetButtonTo(inner, "Digital assistant settings", () -> {
             hideSheet();
             Intent i = new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS);
             if (i.resolveActivity(getPackageManager()) == null) {
@@ -592,11 +603,18 @@ public class ControlCenterActivity extends Activity implements LockService.Press
             }
             startSafely(i);
         });
-        addSheetButton("Test Live Camera", () -> {
+        addSheetButtonTo(inner, "Test Live Camera", () -> {
             hideSheet();
             finish();
             PowerButtonPrefs.dispatch(this, PowerButtonPrefs.ACTION_VISION);
         });
+
+        sc.addView(inner);
+        sheetScroll = sc;
+        int maxH = Math.min(Ui.sc(this, 340), getResources().getDisplayMetrics().heightPixels * 52 / 100);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, maxH);
+        slp.topMargin = Ui.sc(this, 10);
+        sheetCard.addView(sc, slp);
         openSheet();
     }
 

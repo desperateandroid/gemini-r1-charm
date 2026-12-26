@@ -119,6 +119,7 @@ public class LockService extends AccessibilityService {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Set<String> imePackages = new HashSet<>();
     private volatile String foregroundPkg = "";
+    private volatile String foregroundCls = "";
     private volatile boolean systemUiOnTop = false;
     /** Detents not yet scrolled; positive = down. Touched only on the main thread. */
     private int pendingDetents = 0;
@@ -140,10 +141,35 @@ public class LockService extends AccessibilityService {
         @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
     };
 
+    private static final long HOME_ON_SLEEP_DELAY_MS = 280L;
+    private final Runnable returnHomeOnSleep = () -> {
+        if (!PowerButtonPrefs.homeOnSleep(LockService.this)) return;
+        PowerManager pm = getSystemService(PowerManager.class);
+        if (pm != null && pm.isInteractive()) return;
+        if (getPackageName().equals(foregroundPkg) && MainActivity.class.getName().equals(foregroundCls)) return;
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_HOME)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            startActivity(home);
+        } catch (Exception e) {
+            Log.w(TAG, "could not return home on sleep", e);
+        }
+    };
+
     private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
-            if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) { stopLiveWait(); stopAccelRotate(); }
-            else if (Intent.ACTION_SCREEN_ON.equals(i.getAction())) syncAutoRotate(foregroundPkg);
+            if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) {
+                stopLiveWait();
+                stopAccelRotate();
+                handler.removeCallbacks(returnHomeOnSleep);
+                if (PowerButtonPrefs.homeOnSleep(LockService.this)) {
+                    handler.postDelayed(returnHomeOnSleep, HOME_ON_SLEEP_DELAY_MS);
+                }
+            } else if (Intent.ACTION_SCREEN_ON.equals(i.getAction())) {
+                handler.removeCallbacks(returnHomeOnSleep);
+                syncAutoRotate(foregroundPkg);
+            }
         }
     };
     private boolean screenReceiverRegistered = false;
@@ -266,6 +292,7 @@ public class LockService extends AccessibilityService {
             try { unregisterReceiver(screenReceiver); } catch (Exception ignored) {}
             screenReceiverRegistered = false;
         }
+        handler.removeCallbacks(returnHomeOnSleep);
         stopLiveWait();
         hideMessage();
         changed();
@@ -282,13 +309,14 @@ public class LockService extends AccessibilityService {
         // Windows that pop up over an app don't change which app is in front:
         // a keyboard, the system volume / shade UI, or this service's own scroll indicator.
         if (imePackages.contains(p) || SYSTEM_UI.equals(p)) return;
+        String clsName = event.getClassName() == null ? "" : event.getClassName().toString();
         if (getPackageName().equals(p)) {
-            CharSequence cls = event.getClassName();
-            if (cls == null || !cls.toString().startsWith(getPackageName() + ".")) return;
+            if (!clsName.startsWith(getPackageName() + ".")) return;
         }
         boolean wasCamera = CAMERA.equals(foregroundPkg);
         boolean wasRecents = RECENTS.equals(foregroundPkg);
         foregroundPkg = p;
+        foregroundCls = clsName;
         if (CAMERA.equals(p) && !wasCamera) cameraEnteredMs = SystemClock.uptimeMillis();
         if (RECENTS.equals(p) && !wasRecents) recentsEnteredMs = SystemClock.uptimeMillis();
         syncAutoRotate(p);

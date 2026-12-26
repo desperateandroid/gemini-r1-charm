@@ -113,6 +113,8 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
     private boolean dockShowing = false;
     private boolean dockPreview = false;
     private boolean mediaShownOnce = false;
+    private boolean lastPortraitPlaying = false;
+    private int lastMediaAccent = Ui.PRIMARY;
     private IdleReturnHelper idleReturn;
     private SensorManager orientSensorMgr;
     private boolean orientListening = false;
@@ -446,7 +448,11 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         leftRailIcon.getDrawable().setTint(Ui.PRIMARY);
         leftRailText.setText("Inbox");
         leftRailText.setTextColor(Ui.TEXT);
-        leftRailPill.setOnClickListener(v -> { Haptics.play(this, "tick"); openNotificationDrawer(); });
+        leftRailPill.setOnClickListener(v -> {
+            Haptics.play(this, "tick");
+            if (orb != null) orb.react(-1, Ui.PRIMARY);
+            openNotificationDrawer();
+        });
     }
 
     private boolean openSelfie(View v) {
@@ -533,6 +539,8 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         if (am == null) return;
         int adj = dir < 0 ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER;
         am.adjustStreamVolume(AudioManager.STREAM_MUSIC, adj, AudioManager.FLAG_SHOW_UI);
+        if (dockShowing && dockLayer != null) dockLayer.nudgeOrb(dir);
+        else if (!gridShowing && !standShowing && orb != null) orb.nudge(dir);
     }
 
     @Override
@@ -601,8 +609,9 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
                     swipeTaken = true;
                     pullPreviewing = false;
                     cancelTouch(e);
-                    Haptics.play(this, "detent");
-                    openRecents();
+                    Haptics.play(this, "tick");
+                    resetWatchFacePull(false);
+                    showGrid(true);
                     return true;
                 }
             } else if (pullPreviewing) {
@@ -1042,6 +1051,7 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         mediaPlayBtn.addView(mediaPlayIcon, new FrameLayout.LayoutParams(Ui.sc(this, 22), Ui.sc(this, 22), Gravity.CENTER));
         mediaPlayBtn.setOnClickListener(v -> {
             Haptics.play(this, "tick");
+            if (orb != null) orb.react(0, lastMediaAccent);
             Media.playPause(watched);
         });
         Ui.noFocus(mediaPlayBtn);
@@ -1138,7 +1148,11 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         texts.addView(t);
         texts.addView(s);
         box.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
-        box.setOnClickListener(v -> { Haptics.play(this, "tick"); action.run(); });
+        box.setOnClickListener(v -> {
+            Haptics.play(this, "tick");
+            if (orb != null) orb.react(0, tint);
+            action.run();
+        });
         Ui.noFocus(box);
         Ui.springTouch(box);
         return box;
@@ -1249,7 +1263,13 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         if (mc == null) {
             mediaCard.setVisibility(View.GONE);
             idleQuickRow.setVisibility(View.VISIBLE);
-            if (orb != null) orb.setMoodTint(Ui.G_BLUE, 0f);
+            lastPortraitPlaying = false;
+            lastMediaAccent = Ui.PRIMARY;
+            if (orb != null) {
+                orb.setWidgetMood(OrbView.MOOD_CLOCK);
+                orb.setMusicGroove(0f);
+                orb.setMoodTint(Ui.G_BLUE, 0f);
+            }
             if (dockLayer != null) dockLayer.updateMedia(null, Ui.PRIMARY, false);
             return;
         }
@@ -1261,7 +1281,16 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         Bitmap b = Media.art(md);
         int accent = sampleAccent(b);
         int onAccent = Ui.onPastel(accent);
-        if (orb != null) orb.setMoodTint(accent, playing ? 0.48f : 0f);
+        lastMediaAccent = accent;
+        if (orb != null) {
+            orb.setWidgetMood(playing ? OrbView.MOOD_MEDIA : OrbView.MOOD_CLOCK);
+            orb.setMusicGroove(playing ? 0.95f : 0f);
+            orb.setMoodTint(accent, playing ? 0.80f : 0.25f);
+            if (playing && !lastPortraitPlaying && !dockShowing && !gridShowing) {
+                orb.react(0, accent);
+            }
+        }
+        lastPortraitPlaying = playing;
         if (dockLayer != null) dockLayer.updateMedia(mc, accent, playing);
 
         if (b != null) {
@@ -1585,11 +1614,6 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         @Override public void setAlpha(int alpha) { fill.setAlpha(alpha); stroke.setAlpha(alpha); }
         @Override public void setColorFilter(ColorFilter cf) { fill.setColorFilter(cf); stroke.setColorFilter(cf); }
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
-    }
-
-    private void openRecents() {
-        resetWatchFacePull(false);
-        LockService.openRecents();
     }
 
     private void openControlCenter() {

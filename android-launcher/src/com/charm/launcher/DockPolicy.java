@@ -66,7 +66,23 @@ final class DockPolicy {
         return "Weather";
     }
 
-    /** Subtle ambient glow tint RGB for the floating Gemini orb based on WMO weather code. */
+    static final int WEATHER_SUNNY = 0;
+    static final int WEATHER_CLOUDY = 1;
+    static final int WEATHER_RAIN = 2;
+    static final int WEATHER_SNOW = 3;
+    static final int WEATHER_STORM = 4;
+
+    /** Maps WMO weather code to an atmospheric OrbView style bucket. */
+    static int weatherStyle(int wmoCode) {
+        if (wmoCode == 0 || wmoCode == 1) return WEATHER_SUNNY;
+        if (wmoCode == 2 || wmoCode == 3 || wmoCode == 45 || wmoCode == 48) return WEATHER_CLOUDY;
+        if ((wmoCode >= 71 && wmoCode <= 77) || wmoCode == 85 || wmoCode == 86) return WEATHER_SNOW;
+        if (wmoCode >= 95 && wmoCode <= 99) return WEATHER_STORM;
+        if ((wmoCode >= 51 && wmoCode <= 67) || (wmoCode >= 80 && wmoCode <= 82)) return WEATHER_RAIN;
+        return WEATHER_CLOUDY;
+    }
+
+    /** Ambient glow tint RGB for the floating Gemini orb based on WMO weather code. */
     static int weatherMoodColor(int wmoCode) {
         if (wmoCode == 0 || wmoCode == 1) return 0xFFFFC14D; // warm solar gold
         if (wmoCode == 2 || wmoCode == 3 || wmoCode == 45 || wmoCode == 48) return 0xFFA8C7FA; // soft cloud sky

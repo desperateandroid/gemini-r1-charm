@@ -186,7 +186,11 @@ final class DockModeView extends LinearLayout {
         clockAlarmText.setSingleLine(true);
         clockAlarmText.setEllipsize(TextUtils.TruncateAt.END);
         alarmPill.addView(clockAlarmText);
-        alarmPill.setOnClickListener(v -> { Haptics.play(getContext(), "tick"); listener.onOpenClock(); });
+        alarmPill.setOnClickListener(v -> {
+            Haptics.play(getContext(), "tick");
+            reactOrb(0, Ui.AMBER_TONAL);
+            listener.onOpenClock();
+        });
         Ui.noFocus(alarmPill);
         Ui.springTouch(alarmPill);
         LayoutParams apLp = new LayoutParams(-2, -2);
@@ -258,16 +262,26 @@ final class DockModeView extends LinearLayout {
         mControls.setOrientation(HORIZONTAL);
         mControls.setGravity(Gravity.CENTER);
         FrameLayout prevBtn = mediaTransportBtn(c, R.drawable.ic_prev, Ui.TILE, Ui.TEXT, dpx(50),
-                () -> { if (activeMedia != null) activeMedia.getTransportControls().skipToPrevious(); });
+                () -> {
+                    reactOrb(-1, mediaAccent);
+                    if (activeMedia != null) activeMedia.getTransportControls().skipToPrevious();
+                });
         mediaPlayBtn = new FrameLayout(c);
         mediaPlayBtn.setBackground(Ui.circle(Ui.PRIMARY));
         mediaPlayIcon = Ui.icon(c, R.drawable.ic_play, Ui.ON_PRIMARY, dpx(24));
         mediaPlayBtn.addView(mediaPlayIcon, new FrameLayout.LayoutParams(dpx(24), dpx(24), Gravity.CENTER));
-        mediaPlayBtn.setOnClickListener(v -> { Haptics.play(getContext(), "tick"); Media.playPause(activeMedia); });
+        mediaPlayBtn.setOnClickListener(v -> {
+            Haptics.play(getContext(), "tick");
+            reactOrb(0, mediaAccent);
+            Media.playPause(activeMedia);
+        });
         Ui.noFocus(mediaPlayBtn);
         Ui.springTouch(mediaPlayBtn);
         FrameLayout nextBtn = mediaTransportBtn(c, R.drawable.ic_next, Ui.TILE, Ui.TEXT, dpx(50),
-                () -> { if (activeMedia != null) activeMedia.getTransportControls().skipToNext(); });
+                () -> {
+                    reactOrb(1, mediaAccent);
+                    if (activeMedia != null) activeMedia.getTransportControls().skipToNext();
+                });
 
         mControls.addView(prevBtn, new LayoutParams(dpx(50), dpx(50)));
         LayoutParams plp = new LayoutParams(dpx(60), dpx(60));
@@ -330,6 +344,7 @@ final class DockModeView extends LinearLayout {
             }
             weatherRefreshBtn.animate().cancel();
             weatherRefreshBtn.animate().rotationBy(360f).setDuration(420L).setInterpolator(Ui.EMPHASIZED).start();
+            reactOrb(0, widgetAccentColor(DockPrefs.WIDGET_WEATHER));
             listener.onRefreshWeather();
         });
         Ui.noFocus(weatherRefreshBtn);
@@ -503,6 +518,14 @@ final class DockModeView extends LinearLayout {
         dockOrb.setAlertPulse(waiting);
     }
 
+    void nudgeOrb(int dir) {
+        if (dockOrb != null) dockOrb.nudge(dir);
+    }
+
+    private void reactOrb(int dir, int accent) {
+        if (dockOrb != null && !nightstandDim) dockOrb.react(dir, accent);
+    }
+
     void applyNightstandTheme(boolean night) {
         nightstandDim = night;
         int primaryInk = night ? NIGHT_INK : Ui.TEXT;
@@ -557,20 +580,50 @@ final class DockModeView extends LinearLayout {
                 showCurrentWidget(1, true);
                 rebuildDots();
                 scheduleAutoCycle();
+            } else {
+                dockOrb.react(0, mediaAccent);
             }
         }
         syncOrbMood();
     }
 
+    private int widgetAccentColor(String id) {
+        if (DockPrefs.WIDGET_MEDIA.equals(id)) return mediaAccent;
+        if (DockPrefs.WIDGET_CALENDAR.equals(id)) return Ui.PRIMARY;
+        if (DockPrefs.WIDGET_WEATHER.equals(id)) {
+            return weatherCode >= 0 ? DockPolicy.weatherMoodColor(weatherCode) : 0xFFFFC14D;
+        }
+        return Ui.G_BLUE;
+    }
+
     private void syncOrbMood() {
         if (nightstandDim) {
-            dockOrb.setMoodTint(NIGHT_ORB_TINT, 0.62f);
-        } else if (mediaPlaying) {
-            dockOrb.setMoodTint(mediaAccent, 0.52f);
-        } else if (weatherCode >= 0) {
-            dockOrb.setMoodTint(DockPolicy.weatherMoodColor(weatherCode), 0.30f);
+            dockOrb.setWidgetMood(OrbView.MOOD_NIGHT);
+            dockOrb.setMusicGroove(0f);
+            dockOrb.setMoodTint(NIGHT_ORB_TINT, 0.72f);
+            return;
+        }
+        String activeId = (!enabledWidgets.isEmpty() && currentIdx >= 0 && currentIdx < enabledWidgets.size())
+                ? enabledWidgets.get(currentIdx) : DockPrefs.WIDGET_CLOCK;
+        if (DockPrefs.WIDGET_MEDIA.equals(activeId)) {
+            dockOrb.setWidgetMood(OrbView.MOOD_MEDIA);
+            dockOrb.setMusicGroove(mediaPlaying ? 1.0f : 0f);
+            dockOrb.setMoodTint(mediaAccent, mediaPlaying ? 0.82f : 0.45f);
+        } else if (DockPrefs.WIDGET_CALENDAR.equals(activeId)) {
+            dockOrb.setWidgetMood(OrbView.MOOD_CALENDAR);
+            dockOrb.setMusicGroove(mediaPlaying ? 0.55f : 0f);
+            dockOrb.setMoodTint(mediaPlaying ? mediaAccent : Ui.G_BLUE, mediaPlaying ? 0.58f : 0.36f);
+        } else if (DockPrefs.WIDGET_WEATHER.equals(activeId)) {
+            dockOrb.setWidgetMood(OrbView.MOOD_WEATHER);
+            dockOrb.setWeatherStyle(weatherCode >= 0
+                    ? DockPolicy.weatherStyle(weatherCode) : DockPolicy.WEATHER_SUNNY);
+            dockOrb.setMusicGroove(mediaPlaying ? 0.50f : 0f);
+            int wColor = widgetAccentColor(DockPrefs.WIDGET_WEATHER);
+            dockOrb.setMoodTint(mediaPlaying ? mediaAccent : wColor, mediaPlaying ? 0.60f : 0.72f);
         } else {
-            dockOrb.setMoodTint(Ui.G_BLUE, 0f);
+            dockOrb.setWidgetMood(OrbView.MOOD_CLOCK);
+            dockOrb.setMusicGroove(mediaPlaying ? 0.55f : 0f);
+            dockOrb.setMoodTint(mediaPlaying ? mediaAccent : Ui.G_BLUE, mediaPlaying ? 0.60f : 0f);
         }
     }
 
@@ -764,6 +817,10 @@ final class DockModeView extends LinearLayout {
                     v.setTranslationY(0f);
                 }
             }
+        }
+        syncOrbMood();
+        if (animate && !nightstandDim) {
+            dockOrb.react(dir, widgetAccentColor(activeId));
         }
     }
 

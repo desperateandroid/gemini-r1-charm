@@ -21,19 +21,24 @@ import android.view.View;
 import android.view.animation.OvershootInterpolator;
 
 /**
- * Gemini Charm v9.5 — Exact 2026 Google Gemini Agent ("Vega") Molded-Glass Charm in native AGSL GPU:
- * Matched 1:1 to Google's official close-up Gemini Agent Spark (80px core / 246.19px 3.077x canvas):
- *  - Plump, friendly pill-rounded 4-point concave Spark silhouette (e=0.0046, hp=0.232)
- *  - Vivid electric Royal Google Blue center + right with zero muddy yellow/blue center grey:
- *    Coral Red (top) · Solar Yellow (left) · Emerald/Cyan (bottom) · Electric Royal Blue (right+core)
- *  - Dual opposing crisp white glossy glass specular ribbons hugging both the upper-right
- *    and lower-left concave shoulders, plus delicate translucent molded-glass edge polish
- *  - vega-squish: volume-preserving elastic squash-and-stretch + finger-follow lean
- *  - vega-spark-cast-glow: 3-stop radial cast glow (0% 1.0 -> 36% 0.72 -> 70% 0.30 -> 100% 0.0)
- *  - vega-thinking-header-ripple-host: expanding concentric shimmer ripples on wake, tap, and Live launch
+ * Gemini Charm — Living 4-Color Molded-Glass Gemini Agent Spark in native AGSL GPU:
+ * - Iconic pill-rounded 4-point concave Spark silhouette with dual studio specular ribbons
+ * - Gravity/accelerometer tilt parallax, jelly squish, and concentric shimmer ripples
+ * - Reactive musical groove (rhythmic bounce, sway, pulsing sound-wave rings, album-art rim harmony)
+ * - Widget-aware visual personalities (Clock serene, Now Playing groove/vinyl halo,
+ *   Calendar orbital focus ring + satellite spark, Weather live sun/cloud/rain/snow/storm aura,
+ *   and calm warm Nightstand ember mode)
+ * - Immediate playful bounce + directional twirl + color-matched shimmer ripple on widget switches
+ *   and launcher selections
  */
 final class OrbView extends View {
     enum State { IDLE, CHARGING, CONNECTING }
+
+    static final int MOOD_CLOCK = 0;
+    static final int MOOD_MEDIA = 1;
+    static final int MOOD_CALENDAR = 2;
+    static final int MOOD_WEATHER = 3;
+    static final int MOOD_NIGHT = 4;
 
     private static final String TAG = "CharmOrb";
     private static final long FRAME_MS = 22L;
@@ -46,12 +51,17 @@ final class OrbView extends View {
             "uniform float  uCharge;\n" +
             "uniform float  uSquish;\n" +
             "uniform float  uRipple;\n" +
+            "uniform float3 uRippleColor;\n" +
             "uniform float  uSpin;\n" +
             "uniform float2 uTouch;\n" +
             "uniform float2 uTilt;\n" +
             "uniform float3 uMoodTint;\n" +
             "uniform float  uMoodMix;\n" +
             "uniform float  uAlertPulse;\n" +
+            "uniform float  uBeat;\n" +
+            "uniform float4 uMoodWeights;\n" + // x=media, y=calendar, z=weather, w=night
+            "uniform float  uWeatherStyle;\n" + // 0=sunny, 1=cloudy, 2=rain, 3=snow, 4=storm
+            "uniform float  uReactY;\n" +
             "\n" +
             "float2 rot2(float2 v, float a) {\n" +
             "    float s = sin(a), c = cos(a);\n" +
@@ -79,6 +89,19 @@ final class OrbView extends View {
             "    float2 center = uRes * 0.5;\n" +
             "    float2 uv = (fragCoord - center) / max(1.0, uRadius);\n" +
             "    float2 halfBox = (uRes * 0.5) / max(1.0, uRadius);\n" +
+            "    float rLen = length(uv);\n" +
+            "\n" +
+            "    float wMedia   = uMoodWeights.x;\n" +
+            "    float wCal     = uMoodWeights.y;\n" +
+            "    float wWeather = uMoodWeights.z;\n" +
+            "    float wNight   = uMoodWeights.w;\n" +
+            "    float calmMask = 1.0 - wNight;\n" +
+            "\n" +
+            "    // Musical beat pulse (~117 BPM snappy kick + half-time playful sway)\n" +
+            "    float beat = uBeat * calmMask;\n" +
+            "    float beatPhase = fract(uTime * 1.95);\n" +
+            "    float beatHit = exp(-beatPhase * 4.5) * smoothstep(0.0, 0.08, beatPhase);\n" +
+            "    float musicSway = sin(uTime * 3.063);\n" +
             "\n" +
             "    // Characterful 7.6s animation loop: calm hover -> anticipation tuck -> slow 90-deg twirl -> elastic settle\n" +
             "    float cyc = fract((uTime + 1.8) / 7.6);\n" +
@@ -102,20 +125,37 @@ final class OrbView extends View {
             "        turn = mix(1.645, 1.5707963, s);\n" +
             "        turnSquish = 0.10 * sin(d * 3.14159265);\n" +
             "    }\n" +
+            "    // Suppress idle twirl in calm Nightstand mode or while actively grooving to music\n" +
+            "    float twirlGate = calmMask * (1.0 - beat * 0.65);\n" +
+            "    turn *= twirlGate;\n" +
+            "    turnSquish *= twirlGate;\n" +
+            "    colorSlosh = colorSlosh * twirlGate + 0.32 * musicSway * beat;\n" +
             "\n" +
-            "    // Gentle buoyant hover + playful alert bob + device tilt parallax + elastic vega-squish\n" +
-            "    float hoverY = sin(uTime * 1.15) * 0.026 + sin(uTime * 3.1) * 0.022 * uAlertPulse;\n" +
+            "    // Sunny weather adds buoyant lift; Calendar keeps a slightly steadier poised float\n" +
+            "    float isSunny = 1.0 - step(0.5, uWeatherStyle);\n" +
+            "    float hoverAmp = mix(0.026, 0.015, wCal * 0.8 + wNight * 0.5);\n" +
+            "    float hoverSpeed = mix(1.15, 0.68, wNight);\n" +
+            "    float hoverY = sin(uTime * hoverSpeed) * hoverAmp\n" +
+            "                 + sin(uTime * 3.1) * 0.022 * uAlertPulse * calmMask\n" +
+            "                 - 0.052 * beatHit * beat\n" +
+            "                 - 0.030 * isSunny * wWeather * calmMask\n" +
+            "                 + uReactY;\n" +
+            "    float hoverX = 0.044 * musicSway * beat;\n" +
             "    float2 tiltShift = uTilt * float2(0.24, 0.16);\n" +
-            "    float totalSquish = clamp(uSquish + turnSquish * (1.0 - uEnergy * 0.7), -0.35, 1.15);\n" +
-            "    float sx = 1.0 + 0.15 * totalSquish;\n" +
-            "    float sy = 1.0 - 0.14 * totalSquish;\n" +
-            "    float2 p = uv - float2(0.0, hoverY) - tiltShift - uTouch * (0.14 * max(0.0, uSquish));\n" +
+            "    float musicSquish = (0.28 * beatHit - 0.09 * (1.0 - beatHit)) * beat;\n" +
+            "    float totalSquish = clamp(uSquish + turnSquish * (1.0 - uEnergy * 0.7) + musicSquish, -0.38, 1.18);\n" +
+            "    float sx = 1.0 + 0.16 * totalSquish;\n" +
+            "    float sy = 1.0 - 0.15 * totalSquish;\n" +
+            "    float2 p = uv - float2(hoverX, hoverY) - tiltShift - uTouch * (0.14 * max(0.0, uSquish));\n" +
             "    p = float2(p.x / max(0.5, sx), p.y / max(0.5, sy));\n" +
             "\n" +
-            "    // Alive calm breathing + character spin + tilt lean (uSpin integrates smoothly on Live launch)\n" +
-            "    float breath = 1.0 + 0.022 * sin(uTime * 1.35) + 0.045 * uEnergy + 0.024 * sin(uTime * 3.1) * uAlertPulse;\n" +
-            "    float idleTilt = sin(uTime * 0.65) * 0.045;\n" +
-            "    float spinAngle = turn + idleTilt - uTilt.x * 0.24 + uSpin;\n" +
+            "    // Alive breathing + musical beat pop + character spin + tilt lean\n" +
+            "    float breath = 1.0 + 0.022 * sin(uTime * mix(1.35, 0.72, wNight))\n" +
+            "                 + 0.048 * uEnergy\n" +
+            "                 + 0.024 * sin(uTime * 3.1) * uAlertPulse * calmMask\n" +
+            "                 + 0.060 * beatHit * beat;\n" +
+            "    float idleTilt = sin(uTime * 0.65) * 0.045 * (1.0 - wCal * 0.45) * calmMask;\n" +
+            "    float spinAngle = turn + idleTilt + 0.14 * musicSway * beat - uTilt.x * 0.24 + uSpin;\n" +
             "    float2 wp = p / breath;\n" +
             "    float2 sp = rot2(wp, spinAngle);\n" +
             "\n" +
@@ -135,8 +175,8 @@ final class OrbView extends View {
             "    float slope = (1.0 - depth) * 1.05;\n" +
             "    float3 n = normalize(float3(rimGrad.x * slope, rimGrad.y * slope, 0.78 + depth * 1.35));\n" +
             "\n" +
-            "    // World-anchored official Google 4-color palette with playful internal liquid slosh during twirl & tilt\n" +
-            "    float2 drift = float2(sin(uTime * 0.80), cos(uTime * 0.65)) * 0.028;\n" +
+            "    // World-anchored official Google 4-color palette with playful internal liquid slosh during twirl, music & tilt\n" +
+            "    float2 drift = float2(sin(uTime * 0.80), cos(uTime * 0.65)) * (0.028 + 0.022 * beat);\n" +
             "    float2 cp = rot2(wp, colorSlosh + idleTilt * 0.6 - uTilt.x * 0.14) + drift + uTilt * 0.08;\n" +
             "\n" +
             "    float3 cBlueDeep = float3(0.04, 0.37, 1.00);  // #0A5EFF Rich Electric Cobalt-Royal Blue heart\n" +
@@ -149,10 +189,8 @@ final class OrbView extends View {
             "    float3 cGreen    = float3(0.05, 0.82, 0.44);  // #0DD170 Vivid Emerald bottom tip\n" +
             "    float3 cCyan     = float3(0.00, 0.74, 0.96);  // Electric cyan transition (emerald -> royal blue)\n" +
             "\n" +
-            "    // Deep Electric Royal Google Blue sweeps across the ENTIRE center & right half!\n" +
             "    float3 baseCol = mix(cBlueDeep, cBlueSky, smoothstep(0.05, 0.92, cp.x));\n" +
             "\n" +
-            "    // Tighter outer tip Gaussians keep the center boldly Royal Google Blue (zero pale washout)\n" +
             "    float wCyan  = exp(-dot(cp - float2(-0.30,  0.34), cp - float2(-0.30,  0.34)) * 5.6);\n" +
             "    float wGreen = exp(-dot(cp - float2(-0.08,  0.86), cp - float2(-0.08,  0.86)) * 4.2);\n" +
             "    baseCol = mix(baseCol, cCyan,  clamp(wCyan * 0.78, 0.0, 1.0));\n" +
@@ -170,9 +208,22 @@ final class OrbView extends View {
             "    baseCol = mix(baseCol, cLime,   clamp(wLime * 0.84, 0.0, 1.0));\n" +
             "    baseCol = mix(baseCol, cYellow, clamp(wLeft * 1.28, 0.0, 1.0));\n" +
             "\n" +
-            "    // World-space dual glossy studio reflections glide realistically across the turning & tilted glass shoulders!\n" +
+            "    // Molded-glass outer rim harmony: kisses the beveled edge with album/weather/night mood tint\n" +
+            "    // while preserving the unmistakable 4-color Google Gemini Spark core!\n" +
+            "    float outerRim = 1.0 - smoothstep(0.0, 0.42, depth);\n" +
+            "    float rimKiss = clamp(uMoodMix * (0.34 + 0.22 * beatHit * beat + 0.26 * wNight), 0.0, 0.68);\n" +
+            "    baseCol = mix(baseCol, mix(baseCol, uMoodTint, 0.78), outerRim * rimKiss);\n" +
+            "    // Warm cozy wash across body in Nightstand dim mode\n" +
+            "    baseCol = mix(baseCol, baseCol * float3(1.05, 0.76, 0.52), wNight * 0.62);\n" +
+            "\n" +
+            "    // Storm lightning glint (only active in Weather Storm mood)\n" +
+            "    float isStorm = step(3.5, uWeatherStyle);\n" +
+            "    float stormRaw = max(0.0, sin(uTime * 1.73) * sin(uTime * 4.31 + 1.1));\n" +
+            "    float stormFlash = stormRaw * stormRaw * stormRaw * stormRaw * stormRaw * stormRaw * isStorm * wWeather * calmMask;\n" +
+            "\n" +
+            "    // World-space dual glossy studio reflections\n" +
             "    float3 lightDir = normalize(float3(0.42 - uTilt.x * 0.45, -0.48 - uTilt.y * 0.40, 0.77));\n" +
-            "    float diff = 0.92 + 0.12 * max(0.0, dot(n, lightDir));\n" +
+            "    float diff = 0.92 + 0.12 * max(0.0, dot(n, lightDir)) + 0.12 * beatHit * beat + 0.28 * stormFlash;\n" +
             "\n" +
             "    float bandUR = smoothstep(0.035, 0.095, depth) * (1.0 - smoothstep(0.115, 0.215, depth));\n" +
             "    float arcUR  = smoothstep(-0.01, 0.09, wp.x) * smoothstep(0.01, -0.09, wp.y)\n" +
@@ -184,43 +235,142 @@ final class OrbView extends View {
             "                 * (1.0 - smoothstep(0.72, 0.92, -wp.x)) * (1.0 - smoothstep(0.84, 0.97, wp.y));\n" +
             "    float streakLL = pow(clamp(bandLL * arcLL, 0.0, 1.0), 0.70) * 0.88;\n" +
             "\n" +
-            "    // Subtle delicate translucent glass rim polish around all 4 rounded tips\n" +
-            "    float glassEdge = smoothstep(0.0, 0.06, depth) * (1.0 - smoothstep(0.06, 0.16, depth)) * 0.14;\n" +
-            "    float3 specCol = mix(cBlueSky, float3(1.0), 0.92);\n" +
-            "    float3 sparkRgb = baseCol * diff + specCol * (streakUR + streakLL) + float3(0.88, 0.95, 1.0) * glassEdge;\n" +
+            "    // Luminous glass rim polish tinted softly toward active mood\n" +
+            "    float glassEdge = smoothstep(0.0, 0.06, depth) * (1.0 - smoothstep(0.06, 0.18, depth))\n" +
+            "                    * (0.15 + 0.18 * uMoodMix + 0.16 * beatHit * beat + 0.45 * stormFlash);\n" +
+            "    float3 edgeCol = mix(float3(0.88, 0.95, 1.0), mix(uMoodTint, float3(1.0), 0.35), uMoodMix);\n" +
+            "    float3 specCol = mix(cBlueSky, float3(1.0), 0.90);\n" +
+            "    float3 sparkRgb = baseCol * diff + specCol * (streakUR + streakLL) + edgeCol * glassEdge;\n" +
             "\n" +
-            "    // vega-spark-cast-glow: 3 true DOWNWARD cast pools (Gold left · Emerald center · Royal Blue right)\n" +
-            "    // Keeps space above the top red tip pure pitch black (#000000), exactly like Google's hero asset!\n" +
+            "    // vega-spark-cast-glow: downward 3-pool cast glow + responsive mood halo\n" +
             "    float2 glowUv = uv - tiltShift * 0.85;\n" +
-            "    float gGold  = vegaGlowFalloff(length((glowUv - float2(-0.52, 0.36)) * float2(1.0, 1.05)) / 1.12);\n" +
-            "    float gGreen = vegaGlowFalloff(length((glowUv - float2(-0.02, 0.76)) * float2(1.1, 0.95)) / 1.15);\n" +
-            "    float gBlue  = vegaGlowFalloff(length((glowUv - float2( 0.56, 0.42)) * float2(0.95, 1.0)) / 1.24);\n" +
-            "    float glowBoost = 0.44 + 0.18 * uEnergy + 0.06 * sin(uTime * 1.55) + 0.12 * uAlertPulse;\n" +
+            "    float gGold  = vegaGlowFalloff(length((glowUv - float2(-0.52, 0.36)) * float2(1.0, 1.05)) / 1.15);\n" +
+            "    float gGreen = vegaGlowFalloff(length((glowUv - float2(-0.02, 0.76)) * float2(1.1, 0.95)) / 1.18);\n" +
+            "    float gBlue  = vegaGlowFalloff(length((glowUv - float2( 0.56, 0.42)) * float2(0.95, 1.0)) / 1.26);\n" +
+            "    float gHalo  = vegaGlowFalloff(length(glowUv) / 1.55) * uMoodMix * (0.48 + 0.38 * beatHit * beat);\n" +
+            "    float glowBoost = 0.46 + 0.18 * uEnergy + 0.06 * sin(uTime * 1.55)\n" +
+            "                    + 0.14 * uAlertPulse * calmMask\n" +
+            "                    + 0.32 * beat * (0.35 + 0.65 * beatHit);\n" +
             "    float3 castGold  = mix(float3(0.96, 0.68, 0.08), uMoodTint, uMoodMix);\n" +
-            "    float3 castGreen = mix(float3(0.06, 0.78, 0.36), uMoodTint, uMoodMix * 0.85);\n" +
+            "    float3 castGreen = mix(float3(0.06, 0.78, 0.36), uMoodTint, uMoodMix * 0.90);\n" +
             "    float3 castBlue  = mix(float3(0.05, 0.36, 1.00), uMoodTint, uMoodMix);\n" +
-            "    float3 castRgb = (castGold * gGold * 0.62 + castGreen * gGreen * 0.85 + castBlue * gBlue * 1.15) * glowBoost;\n" +
-            "    float castAlpha = clamp((gGold * 0.30 + gGreen * 0.38 + gBlue * 0.48) * glowBoost, 0.0, 0.76);\n" +
+            "    float3 castRgb = (castGold * gGold * 0.62 + castGreen * gGreen * 0.85 + castBlue * gBlue * 1.15) * glowBoost\n" +
+            "                   + uMoodTint * gHalo;\n" +
+            "    float castAlpha = clamp((gGold * 0.30 + gGreen * 0.38 + gBlue * 0.48) * glowBoost + gHalo * 0.58, 0.0, 0.84);\n" +
             "\n" +
-            "    // vega-thinking-header-ripple-host: expanding concentric shimmer rings on wake/tap/Live\n" +
+            "    // ---- Widget & Music Ambient Effects (loop-free analytic GPU effects) ----\n" +
+            "    float3 fxRgb = float3(0.0);\n" +
+            "    float fxAlpha = 0.0;\n" +
+            "\n" +
+            "    // 1. Music pulsing sound-wave rings (strongest on Now Playing, subtle in background)\n" +
+            "    if (beat > 0.01) {\n" +
+            "        float waveAmp = beat * (0.52 + 0.48 * wMedia);\n" +
+            "        float wr1 = 0.80 + beatPhase * 1.08;\n" +
+            "        float d1 = (rLen - wr1) * 14.0;\n" +
+            "        float wRing1 = exp(-d1 * d1) * (1.0 - beatPhase);\n" +
+            "        float bp2 = fract(beatPhase + 0.50);\n" +
+            "        float wr2 = 0.80 + bp2 * 1.08;\n" +
+            "        float d2 = (rLen - wr2) * 14.0;\n" +
+            "        float wRing2 = exp(-d2 * d2) * (1.0 - bp2);\n" +
+            "        float mRing = (wRing1 * 0.58 + wRing2 * 0.36) * waveAmp;\n" +
+            "        float3 mCol = mix(uMoodTint, float3(1.0), 0.30);\n" +
+            "        fxRgb += mCol * mRing;\n" +
+            "        fxAlpha += mRing * 0.82;\n" +
+            "    }\n" +
+            "    // Calm tinted vinyl ring when viewing Now Playing while paused\n" +
+            "    if (wMedia > 0.01 && beat < 0.95) {\n" +
+            "        float dv = (rLen - 1.20) * 20.0;\n" +
+            "        float vRing = exp(-dv * dv) * 0.26 * wMedia * (1.0 - beat) * calmMask;\n" +
+            "        fxRgb += mix(uMoodTint, float3(1.0), 0.25) * vRing;\n" +
+            "        fxAlpha += vRing;\n" +
+            "    }\n" +
+            "\n" +
+            "    // 2. Calendar attentive orbital focus ring + gliding sapphire satellite spark\n" +
+            "    if (wCal > 0.01) {\n" +
+            "        float calMask = wCal * calmMask;\n" +
+            "        float dc = (rLen - 1.24) * 24.0;\n" +
+            "        float cRing = exp(-dc * dc) * 0.30 * calMask;\n" +
+            "        float orbA = uTime * 0.85;\n" +
+            "        float2 sat1 = float2(cos(orbA), sin(orbA)) * 1.24;\n" +
+            "        float2 sat2 = float2(cos(orbA - 0.16), sin(orbA - 0.16)) * 1.24;\n" +
+            "        float satDot = exp(-dot(uv - sat1, uv - sat1) * 58.0) * 0.95 * calMask;\n" +
+            "        float satTail = exp(-dot(uv - sat2, uv - sat2) * 34.0) * 0.42 * calMask;\n" +
+            "        float3 calCol = float3(0.45, 0.72, 1.00);\n" +
+            "        fxRgb += calCol * (cRing + satTail) + float3(0.88, 0.95, 1.00) * satDot;\n" +
+            "        fxAlpha += cRing + satDot * 0.90 + satTail * 0.55;\n" +
+            "    }\n" +
+            "\n" +
+            "    // 3. Weather live atmospheric aura (Sunny rays, Cloudy drift, Rain drops, Snow sparkles, Storm glint)\n" +
+            "    if (wWeather > 0.01) {\n" +
+            "        float ww = wWeather * calmMask;\n" +
+            "        float ang = atan(uv.y, uv.x + 1e-5);\n" +
+            "        if (uWeatherStyle < 0.5) {\n" +
+            "            // Sunny: warm golden solar corona + 8 gently rotating sun-ray petals\n" +
+            "            float rays = 0.5 + 0.5 * cos(ang * 8.0 - uTime * 0.55);\n" +
+            "            float ds = (rLen - 1.15) * 4.2;\n" +
+            "            float sunGlow = exp(-ds * ds) * (0.28 + 0.38 * rays) * ww;\n" +
+            "            fxRgb += float3(1.00, 0.78, 0.28) * sunGlow;\n" +
+            "            fxAlpha += sunGlow * 0.82;\n" +
+            "        } else if (uWeatherStyle < 1.5) {\n" +
+            "            // Cloudy / Fog: dreamy drifting silver-blue cloud puffs\n" +
+            "            float2 c1 = float2(sin(uTime * 0.35) * 0.55 - 0.35, -0.78);\n" +
+            "            float2 c2 = float2(cos(uTime * 0.28) * 0.60 + 0.35,  0.86);\n" +
+            "            float puff = exp(-dot(uv - c1, uv - c1) * 2.2) * 0.36\n" +
+            "                       + exp(-dot(uv - c2, uv - c2) * 2.0) * 0.34;\n" +
+            "            fxRgb += float3(0.68, 0.82, 1.00) * puff * ww;\n" +
+            "            fxAlpha += puff * 0.70 * ww;\n" +
+            "        } else if (uWeatherStyle < 2.5) {\n" +
+            "            // Rain / Showers: crisp ocean-cyan falling droplet streaks around the outer halo\n" +
+            "            float gx = uv.x * 2.8 + 0.5;\n" +
+            "            float colId = floor(gx);\n" +
+            "            float rx = fract(gx) - 0.5;\n" +
+            "            float ry = fract(uv.y * 0.80 - uTime * 1.18 + sin(colId * 12.9898) * 4.3);\n" +
+            "            float drop = exp(-rx * rx * 220.0) * smoothstep(0.0, 0.18, ry) * (1.0 - smoothstep(0.18, 0.55, ry));\n" +
+            "            float ringMask = smoothstep(0.75, 1.12, rLen) * (1.0 - smoothstep(1.38, 1.95, rLen));\n" +
+            "            float rainAmt = drop * ringMask * 0.85 * ww;\n" +
+            "            fxRgb += float3(0.32, 0.80, 1.00) * rainAmt;\n" +
+            "            fxAlpha += rainAmt;\n" +
+            "        } else if (uWeatherStyle < 3.5) {\n" +
+            "            // Snow: gentle icy-cyan twinkling flakes drifting downward\n" +
+            "            float sx1 = uv.x * 2.4 + sin(uTime * 0.8 + uv.y * 1.4) * 0.22;\n" +
+            "            float sy1 = uv.y * 2.4 - uTime * 0.42;\n" +
+            "            float2 fl = fract(float2(sx1, sy1)) - 0.5;\n" +
+            "            float flake = exp(-dot(fl, fl) * 42.0);\n" +
+            "            float ringMask = smoothstep(0.78, 1.12, rLen) * (1.0 - smoothstep(1.38, 1.95, rLen));\n" +
+            "            float snowAmt = flake * ringMask * 0.78 * ww;\n" +
+            "            fxRgb += float3(0.82, 0.95, 1.00) * snowAmt;\n" +
+            "            fxAlpha += snowAmt;\n" +
+            "        } else {\n" +
+            "            // Storm: deep electric-violet corona + occasional lightning glint\n" +
+            "            float dt = (rLen - 1.18) * 4.8;\n" +
+            "            float sGlow = exp(-dt * dt) * (0.34 + 0.85 * stormFlash) * ww;\n" +
+            "            float3 sCol = mix(float3(0.60, 0.44, 1.00), float3(0.90, 0.96, 1.00), stormFlash);\n" +
+            "            fxRgb += sCol * sGlow;\n" +
+            "            fxAlpha += sGlow * 0.86;\n" +
+            "        }\n" +
+            "    }\n" +
+            "\n" +
+            "    // vega-thinking-header-ripple-host: expanding concentric shimmer rings on wake/tap/switch/Live\n" +
             "    float rippleAlpha = 0.0;\n" +
             "    if (uRipple > 0.005) {\n" +
             "        float r1 = 0.72 + uRipple * 1.50;\n" +
-            "        float ring1 = exp(-pow((length(uv) - r1) * 12.0, 2.0)) * (1.0 - uRipple);\n" +
+            "        float dr1 = (rLen - r1) * 12.0;\n" +
+            "        float ring1 = exp(-dr1 * dr1) * (1.0 - uRipple);\n" +
             "        float rp2 = fract(uRipple + 0.48);\n" +
             "        float r2 = 0.72 + rp2 * 1.50;\n" +
-            "        float ring2 = exp(-pow((length(uv) - r2) * 14.0, 2.0)) * (1.0 - rp2) * uEnergy;\n" +
-            "        rippleAlpha = clamp((ring1 * 0.72 + ring2 * 0.52), 0.0, 0.88);\n" +
+            "        float dr2 = (rLen - r2) * 14.0;\n" +
+            "        float ring2 = exp(-dr2 * dr2) * (1.0 - rp2) * uEnergy;\n" +
+            "        rippleAlpha = clamp((ring1 * 0.80 + ring2 * 0.52), 0.0, 0.90);\n" +
             "    }\n" +
-            "    float3 rippleRgb = mix(cBlueSky, float3(1.0), 0.52) * rippleAlpha;\n" +
+            "    float3 rippleRgb = mix(uRippleColor, float3(1.0), 0.36) * rippleAlpha;\n" +
             "\n" +
             "    // Pure circular radial feather so alpha reaches exact 0 well inside view bounds\n" +
             "    float maxR = max(0.01, min(halfBox.x, halfBox.y));\n" +
-            "    float edgeFade = 1.0 - smoothstep(0.50, 0.96, length(uv) / maxR);\n" +
+            "    float edgeFade = 1.0 - smoothstep(0.52, 0.97, rLen / maxR);\n" +
             "\n" +
-            "    // Composite color-matched cast glow + ripple behind the 3D glossy Gemini Agent Charm\n" +
-            "    float3 bgRgb = (castRgb + rippleRgb) * edgeFade;\n" +
-            "    float bgAlpha = clamp((castAlpha + rippleAlpha) * edgeFade, 0.0, 1.0);\n" +
+            "    // Composite cast glow + widget/music aura + ripple behind the 3D glossy Gemini Agent Charm\n" +
+            "    float3 bgRgb = (castRgb + fxRgb + rippleRgb) * edgeFade;\n" +
+            "    float bgAlpha = clamp((castAlpha + fxAlpha + rippleAlpha) * edgeFade, 0.0, 1.0);\n" +
             "    float3 outRgb = mix(bgRgb, sparkRgb, bodyMask);\n" +
             "    float outAlpha = clamp(max(bgAlpha, bodyMask), 0.0, 1.0);\n" +
             "    outRgb = min(outRgb, float3(1.0));\n" +
@@ -243,15 +393,26 @@ final class OrbView extends View {
     private float chargeAmt = 0f, targetCharge = 0f;
     private float squishAmt = 0f;
     private float rippleAmt = 0f;
+    private float rippleR = 0.18f, rippleG = 0.56f, rippleB = 1.0f;
     private float spinAccum = 0f;
     private float touchX = 0f, touchY = 0f;
     private float tiltX = 0f, tiltY = 0f;
     private float tiltVelX = 0f, tiltVelY = 0f;
     private volatile float targetTiltX = 0f, targetTiltY = 0f;
+
+    // Reactive mood, music groove, weather atmosphere, and spring-damped selection reactions
     private float moodR = 0.26f, moodG = 0.52f, moodB = 0.96f;
     private float targetMoodR = 0.26f, targetMoodG = 0.52f, targetMoodB = 0.96f;
     private float moodMix = 0f, targetMoodMix = 0f;
     private float alertPulse = 0f, targetAlertPulse = 0f;
+    private float beatLevel = 0f, targetBeatLevel = 0f;
+    private int widgetMood = MOOD_CLOCK;
+    private float wMedia = 0f, wCal = 0f, wWeather = 0f, wNight = 0f;
+    private float weatherStyle = DockPolicy.WEATHER_SUNNY;
+    private float reactSquish = 0f, reactSquishVel = 0f;
+    private float reactSpin = 0f, reactSpinVel = 0f;
+    private float reactY = 0f, reactYVel = 0f;
+
     private SensorManager sensorManager;
     private boolean tiltListening = false;
     private ValueAnimator squishAnim;
@@ -290,11 +451,19 @@ final class OrbView extends View {
             lastTickMs = now;
             energy += (targetEnergy - energy) * 0.14f;
             chargeAmt += (targetCharge - chargeAmt) * 0.10f;
-            moodR += (targetMoodR - moodR) * 0.08f;
-            moodG += (targetMoodG - moodG) * 0.08f;
-            moodB += (targetMoodB - moodB) * 0.08f;
-            moodMix += (targetMoodMix - moodMix) * 0.08f;
+            moodR += (targetMoodR - moodR) * 0.10f;
+            moodG += (targetMoodG - moodG) * 0.10f;
+            moodB += (targetMoodB - moodB) * 0.10f;
+            moodMix += (targetMoodMix - moodMix) * 0.10f;
             alertPulse += (targetAlertPulse - alertPulse) * 0.10f;
+            beatLevel += (targetBeatLevel - beatLevel) * 0.09f;
+
+            // Smooth widget-mood weight crossfades
+            wMedia += ((widgetMood == MOOD_MEDIA ? 1f : 0f) - wMedia) * 0.09f;
+            wCal += ((widgetMood == MOOD_CALENDAR ? 1f : 0f) - wCal) * 0.09f;
+            wWeather += ((widgetMood == MOOD_WEATHER ? 1f : 0f) - wWeather) * 0.09f;
+            wNight += ((widgetMood == MOOD_NIGHT ? 1f : 0f) - wNight) * 0.08f;
+
             // Spring-damped tilt response so the floating star feels buoyant and weighty
             float ax = (targetTiltX - tiltX) * 42f - tiltVelX * 8.2f;
             float ay = (targetTiltY - tiltY) * 42f - tiltVelY * 8.2f;
@@ -302,6 +471,27 @@ final class OrbView extends View {
             tiltVelY += ay * dt;
             tiltX = clamp(tiltX + tiltVelX * dt, -1.25f, 1.25f);
             tiltY = clamp(tiltY + tiltVelY * dt, -1.25f, 1.25f);
+
+            // Spring-damped playful selection/widget reaction (squish pop, directional twirl, nod)
+            float sqA = -reactSquish * 145f - reactSquishVel * 11.5f;
+            reactSquishVel += sqA * dt;
+            reactSquish = clamp(reactSquish + reactSquishVel * dt, -0.35f, 0.75f);
+            if (Math.abs(reactSquish) < 0.001f && Math.abs(reactSquishVel) < 0.005f) {
+                reactSquish = 0f; reactSquishVel = 0f;
+            }
+            float spA = -reactSpin * 92f - reactSpinVel * 9.5f;
+            reactSpinVel += spA * dt;
+            reactSpin = clamp(reactSpin + reactSpinVel * dt, -0.75f, 0.75f);
+            if (Math.abs(reactSpin) < 0.001f && Math.abs(reactSpinVel) < 0.005f) {
+                reactSpin = 0f; reactSpinVel = 0f;
+            }
+            float ryA = -reactY * 115f - reactYVel * 11.0f;
+            reactYVel += ryA * dt;
+            reactY = clamp(reactY + reactYVel * dt, -0.18f, 0.18f);
+            if (Math.abs(reactY) < 0.001f && Math.abs(reactYVel) < 0.005f) {
+                reactY = 0f; reactYVel = 0f;
+            }
+
             if (state == State.CONNECTING) {
                 spinAccum = (spinAccum + dt * 0.85f) % (float) (Math.PI * 2.0);
                 rippleAmt = (rippleAmt + 0.028f) % 1.0f;
@@ -341,6 +531,7 @@ final class OrbView extends View {
         targetCharge = state == State.CHARGING ? 1.0f : 0.0f;
         if (state == State.CONNECTING) {
             if (rippleAnim != null) { rippleAnim.cancel(); rippleAnim = null; }
+            setRippleColor(Ui.G_BLUE);
             if (rippleAmt <= 0.01f) rippleAmt = 0.05f;
         }
         invalidate();
@@ -351,7 +542,7 @@ final class OrbView extends View {
         updateLoop();
     }
 
-    /** Smoothly shifts the floating star's ambient cast glow to harmonize with music, weather, or nightstand mode. */
+    /** Smoothly shifts the floating star's rim harmony and ambient aura to match music, weather, or nightstand mode. */
     void setMoodTint(int argb, float mix) {
         targetMoodR = Color.red(argb) / 255f;
         targetMoodG = Color.green(argb) / 255f;
@@ -359,20 +550,62 @@ final class OrbView extends View {
         targetMoodMix = clamp(mix, 0f, 0.85f);
     }
 
+    /** Sets the rhythmic music groove intensity (0 = still, 0.5 = background groove, 1.0 = full Now Playing groove). */
+    void setMusicGroove(float level) {
+        targetBeatLevel = clamp(level, 0f, 1f);
+    }
+
+    /** Crossfades the orb's subtle personality & ambient aura to match the currently visible widget. */
+    void setWidgetMood(int mood) {
+        widgetMood = mood;
+    }
+
+    /** Sets the live weather atmosphere bucket (DockPolicy.WEATHER_*). */
+    void setWeatherStyle(int style) {
+        weatherStyle = style;
+    }
+
     /** Adds a subtle playful sparkle/bob while a Gemini notification speech bubble is waiting. */
     void setAlertPulse(boolean waiting) {
         targetAlertPulse = waiting ? 1.0f : 0.0f;
     }
 
+    /** Immediate playful reaction (elastic bounce + directional twirl + color-matched shimmer ripple) on switches & selections. */
+    void react(int dir, int accentArgb) {
+        reactSquish = Math.min(0.62f, reactSquish + 0.42f);
+        reactSquishVel = 1.6f;
+        float spinDir = dir == 0 ? 1f : Math.signum(dir);
+        reactSpinVel += spinDir * 3.8f;
+        if (dir != 0) reactYVel += Math.signum(dir) * 1.15f;
+        energy = Math.max(energy, 0.34f);
+        setRippleColor(accentArgb);
+        fireRipple();
+    }
+
+    /** Subtle tactile directional nudge (e.g. physical wheel volume ticks) without spamming full ripples. */
+    void nudge(int dir) {
+        float d = dir == 0 ? 1f : Math.signum(dir);
+        reactSquish = Math.min(0.28f, reactSquish + 0.14f);
+        reactSpinVel = clamp(reactSpinVel + d * 1.4f, -3.0f, 3.0f);
+        reactYVel = clamp(reactYVel + d * 0.55f, -1.2f, 1.2f);
+    }
+
     /** Gentle wake ripple + brief energy lift. */
     void pulseOnWake() {
         energy = Math.max(energy, 0.45f);
+        setRippleColor(Ui.G_BLUE);
         fireRipple();
+    }
+
+    private void setRippleColor(int argb) {
+        rippleR = Color.red(argb) / 255f;
+        rippleG = Color.green(argb) / 255f;
+        rippleB = Color.blue(argb) / 255f;
     }
 
     private void fireRipple() {
         if (rippleAnim != null) rippleAnim.cancel();
-        rippleAnim = ValueAnimator.ofFloat(0.01f, 1.0f).setDuration(950L);
+        rippleAnim = ValueAnimator.ofFloat(0.01f, 1.0f).setDuration(880L);
         rippleAnim.setInterpolator(Ui.EMPHASIZED);
         rippleAnim.addUpdateListener(a -> {
             rippleAmt = (float) a.getAnimatedValue();
@@ -461,14 +694,19 @@ final class OrbView extends View {
         shader.setFloatUniform("uRadius", r);
         shader.setFloatUniform("uEnergy", energy);
         shader.setFloatUniform("uCharge", chargeAmt);
-        shader.setFloatUniform("uSquish", squishAmt);
+        shader.setFloatUniform("uSquish", squishAmt + reactSquish);
         shader.setFloatUniform("uRipple", rippleAmt);
-        shader.setFloatUniform("uSpin", spinAccum);
+        shader.setFloatUniform("uRippleColor", rippleR, rippleG, rippleB);
+        shader.setFloatUniform("uSpin", spinAccum + reactSpin);
         shader.setFloatUniform("uTouch", touchX, touchY);
         shader.setFloatUniform("uTilt", tiltX, tiltY);
         shader.setFloatUniform("uMoodTint", moodR, moodG, moodB);
         shader.setFloatUniform("uMoodMix", moodMix);
         shader.setFloatUniform("uAlertPulse", alertPulse);
+        shader.setFloatUniform("uBeat", beatLevel);
+        shader.setFloatUniform("uMoodWeights", wMedia, wCal, wWeather, wNight);
+        shader.setFloatUniform("uWeatherStyle", weatherStyle);
+        shader.setFloatUniform("uReactY", reactY);
         c.drawRect(0f, 0f, w, h, shaderPaint);
     }
 
@@ -493,6 +731,7 @@ final class OrbView extends View {
                 touchX = Math.max(-1f, Math.min(1f, (e.getX() - cx) / norm));
                 touchY = Math.max(-1f, Math.min(1f, (e.getY() - cy) / norm));
                 animateSquish(1f, false);
+                setRippleColor(Ui.G_BLUE);
                 fireRipple();
                 break;
             case MotionEvent.ACTION_MOVE:
