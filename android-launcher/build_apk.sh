@@ -31,7 +31,7 @@ case "${1:-build}" in
 esac
 [[ -f "$KEYSTORE" ]] || { echo "Missing local signing key. Restore your key or run with init for a fresh install."; exit 1; }
 
-rm -rf build charm-launcher.apk
+rm -rf build charm-launcher.apk charm-vision.apk
 mkdir -p build/res build/gen build/obj build/dex
 
 "$BT/aapt2" compile --dir res -o build/res/res.zip
@@ -59,3 +59,23 @@ fi
 "$(tool apksigner)" sign --ks "$KEYSTORE" --ks-key-alias charm ${args[@]+"${args[@]}"} \
   --out charm-launcher.apk build/aligned.apk
 "$(tool apksigner)" verify --print-certs charm-launcher.apk
+
+if [[ -f vision-trigger/AndroidManifest.xml ]]; then
+  mkdir -p build/vision/obj build/vision/dex
+  "$BT/aapt2" link -I "$ANDROID_JAR" \
+    --manifest vision-trigger/AndroidManifest.xml \
+    -o build/vision/unsigned.apk
+  "$JAVAC" -encoding UTF-8 -source 8 -target 8 -cp "$ANDROID_JAR" -d build/vision/obj \
+    $(find vision-trigger/src -name '*.java')
+  "$(tool d8)" --lib "$ANDROID_JAR" --min-api 33 --output build/vision/dex \
+    $(find build/vision/obj -name '*.class')
+  "$PY" - << 'PY'
+import zipfile
+with zipfile.ZipFile("build/vision/unsigned.apk", "a", compression=zipfile.ZIP_DEFLATED) as z:
+    z.write("build/vision/dex/classes.dex", "classes.dex")
+PY
+  "$BT/zipalign" -f -p 4 build/vision/unsigned.apk build/vision/aligned.apk
+  "$(tool apksigner)" sign --ks "$KEYSTORE" --ks-key-alias charm ${args[@]+"${args[@]}"} \
+    --out charm-vision.apk build/vision/aligned.apk
+  "$(tool apksigner)" verify --print-certs charm-vision.apk
+fi

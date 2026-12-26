@@ -261,6 +261,7 @@ public class MainActivity extends Activity implements HoneycombView.Listener, Lo
         registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF));
         loadApps();
         setObsidianWallpaperOnce();
+        PowerButtonPrefs.applySystemGestures(this);
     }
 
     @Override

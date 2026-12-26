@@ -16,7 +16,7 @@ Read [setup](docs/SETUP.md), [recovery](docs/RECOVERY.md) and the [launcher mani
 
 ## 2. Build before changing the R1
 
-Use Bash from the repository root. On Windows, clone into a folder without a trailing period. For a fresh checkout from a parent folder use `git clone https://github.com/Dave356w/Gemini-Charm-R1..git Charm`, then `cd Charm`. The period before `.git` is part of the repository name. A cloud coding agent cannot assume it has access to the owner’s USB device or private signing key.
+Use Bash from the repository root. For a fresh checkout from a parent folder use `git clone https://github.com/desperateandroid/gemini-r1-charm.git`, then `cd gemini-r1-charm`. A cloud coding agent cannot assume it has access to the owner’s USB device or private signing key.
 
 Run `bash scripts/preflight.sh`. This checks local tools without contacting the R1. Fix missing prerequisites using [setup](docs/SETUP.md#3-build-and-install). Match [CI](.github/workflows/check.yml) with JDK 17, Python 3, Android Platform 34 and Build Tools 34.0.0. Put Platform Tools on PATH and set ANDROID_HOME. Review the [build script](android-launcher/build_apk.sh) before signing.
 

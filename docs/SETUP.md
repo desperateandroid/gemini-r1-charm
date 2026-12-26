@@ -25,7 +25,7 @@ Other images are untested.
 
 ## 2. Prepare your computer and apps
 
-Install [Android Platform Tools](https://developer.android.com/tools/releases/platform-tools) and add the extracted directory to PATH. Download the [project ZIP](https://github.com/Dave356w/Gemini-Charm-R1./archive/refs/heads/main.zip) and extract it. Open Terminal on Mac or Linux, or Git Bash on Windows, in the folder containing README.md and scripts. On Windows, extract to a folder named `Charm` without a trailing period. You will need a JDK and the Android SDK.
+Install [Android Platform Tools](https://developer.android.com/tools/releases/platform-tools) and add the extracted directory to PATH. Download the [project ZIP](https://github.com/desperateandroid/gemini-r1-charm/archive/refs/heads/develop.zip) and extract it. Open Terminal on Mac or Linux, or Git Bash on Windows, in the folder containing README.md and scripts. You will need a JDK and the Android SDK.
 
 On Android, tap Build number seven times under Settings → About phone. Turn on USB debugging under Developer options. Connect with a data cable, unlock the screen and approve your computer.
 

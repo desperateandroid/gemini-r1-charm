@@ -909,13 +909,28 @@ public class LockService extends AccessibilityService {
 
     /** Orb or side-button hold: open Gemini, show a subtle status pill, then press "Open Gemini Live". */
     static boolean openGeminiLive() {
+        return openGeminiLive(false);
+    }
+
+    /** Double-press side button: open Gemini Live and automatically turn on camera sharing. */
+    static boolean openGeminiLiveCamera() {
+        return openGeminiLive(true);
+    }
+
+    private static boolean openGeminiLive(boolean withCamera) {
         LockService s = instance;
         if (s == null) return false;
         s.stopLiveWait();
         s.hideMessage();
+        s.wantLiveCamera = withCamera;
         s.liveDeadline = SystemClock.uptimeMillis() + LIVE_WAIT_MS;
         s.geminiSeen = false;
         s.keepScreenOn();
+        if (withCamera && isGemini(s.foregroundPkg) && (s.geminiLiveActive() || s.isLiveUiVisible())) {
+            s.geminiSeen = true;
+            s.startCameraShareWait();
+            return true;
+        }
         s.showLiveStatus();
         if (!s.launchGemini()) {
             s.stopLiveWait();
@@ -925,8 +940,11 @@ public class LockService extends AccessibilityService {
         return true;
     }
 
+    private static final long CAMERA_SHARE_WAIT_MS = 8_000L;
     private long liveDeadline;
+    private long cameraShareDeadline;
     private boolean geminiSeen;
+    private boolean wantLiveCamera;
     private final Runnable liveTry = new Runnable() {
         @Override public void run() {
             if (!keepTrying()) stopLiveWait();
@@ -941,17 +959,81 @@ public class LockService extends AccessibilityService {
             if (pressLiveButton()) {
                 // Android accepts the click before Gemini closes its editor and starts capture.
                 liveClickedAt = SystemClock.uptimeMillis();
-                handler.postDelayed(revealLive, 160L);
+                if (wantLiveCamera) {
+                    startCameraShareWait();
+                } else {
+                    handler.postDelayed(revealLive, 160L);
+                }
                 return true;
+            }
+            // Already inside Live UI (new Gemini Live toolbar visible)
+            if (gemini && isLiveUiVisible()) {
+                if (wantLiveCamera) {
+                    startCameraShareWait();
+                    return true;
+                }
+                fadeStatus();
+                return false;
             }
             // No button but the microphone is in use: Live (or dictation) is already running.
             AudioManager am = getSystemService(AudioManager.class);
-            if (gemini && am != null && !am.getActiveRecordingConfigurations().isEmpty()) return false;
+            if (gemini && am != null && !am.getActiveRecordingConfigurations().isEmpty()) {
+                if (wantLiveCamera) {
+                    startCameraShareWait();
+                    return true;
+                }
+                return false;
+            }
             if (android.os.SystemClock.uptimeMillis() < liveDeadline) { handler.postDelayed(this, SystemClock.uptimeMillis() < liveDeadline - LIVE_WAIT_MS + 2200L ? 100L : 300L); return true; }
             Log.w(TAG, "Gemini Live button not found, fg=" + foregroundPkg);
             Haptics.play(LockService.this, "confirm");
             showMessage(geminiSeen ? "Live didn't start\nTap Gemini's Live button" : "Gemini didn't open\nTry the orb again");
             return false;
+        }
+    };
+
+    private void startCameraShareWait() {
+        cameraShareDeadline = SystemClock.uptimeMillis() + CAMERA_SHARE_WAIT_MS;
+        handler.removeCallbacks(liveTry);
+        handler.removeCallbacks(revealLive);
+        handler.removeCallbacks(liveCameraTry);
+        handler.postDelayed(liveCameraTry, 260L);
+    }
+
+    private final Runnable liveCameraTry = new Runnable() {
+        @Override public void run() {
+            PowerManager pm = getSystemService(PowerManager.class);
+            if (pm == null || !pm.isInteractive()) { stopLiveWait(); return; }
+            // If Android's camera permission prompt appears, uncover immediately so user can grant it.
+            String activePkg = activeWindowPackage();
+            if ("com.android.permissioncontroller".equals(activePkg)
+                    || "com.google.android.permissioncontroller".equals(activePkg)) {
+                fadeStatus();
+                stopLiveWait();
+                return;
+            }
+            if (geminiSeen && !isGemini(foregroundPkg) && !isGemini(activePkg)) {
+                stopLiveWait();
+                return;
+            }
+            if (isCameraAlreadySharing()) {
+                fadeStatus();
+                stopLiveWait();
+                return;
+            }
+            if (pressLiveCameraButton()) {
+                Haptics.play(LockService.this, "confirm");
+                handler.postDelayed(() -> { fadeStatus(); stopLiveWait(); }, 220L);
+                return;
+            }
+            if (SystemClock.uptimeMillis() < cameraShareDeadline) {
+                handler.postDelayed(this, 150L);
+                return;
+            }
+            Log.w(TAG, "Gemini Live camera button not found, fg=" + foregroundPkg);
+            fadeStatus();
+            stopLiveWait();
+            showMessage("Live ready\nTap the camera icon");
         }
     };
 
@@ -978,7 +1060,9 @@ public class LockService extends AccessibilityService {
     private final Runnable uncover = this::hideLiveStatus;
 
     private void stopLiveWait() {
+        wantLiveCamera = false;
         handler.removeCallbacks(liveTry);
+        handler.removeCallbacks(liveCameraTry);
         handler.removeCallbacks(revealLive);
         hideLiveStatus();
         if (screenKeeper == null) return;
@@ -1075,13 +1159,43 @@ public class LockService extends AccessibilityService {
         try { root = getRootInActiveWindow(); } catch (Exception e) { return false; }
         if (root == null || root.getPackageName() == null
                 || !isGemini(root.getPackageName().toString())) return false;
-        AccessibilityNodeInfo live = findByDescription(root, "Open Gemini Live", 0);
+        AccessibilityNodeInfo live = findLiveEntry(root, 0);
         if (live == null || !live.isVisibleToUser() || !live.isEnabled()) return false;
-        for (AccessibilityNodeInfo n = live; n != null; n = n.getParent()) {
+        return clickOrTapNode(live);
+    }
+
+    private boolean isLiveUiVisible() {
+        AccessibilityNodeInfo root;
+        try { root = getRootInActiveWindow(); } catch (Exception e) { return false; }
+        if (root == null || root.getPackageName() == null
+                || !isGemini(root.getPackageName().toString())) return false;
+        return findLiveControl(root, 0) != null;
+    }
+
+    private boolean isCameraAlreadySharing() {
+        AccessibilityNodeInfo root;
+        try { root = getRootInActiveWindow(); } catch (Exception e) { return false; }
+        if (root == null || root.getPackageName() == null
+                || !isGemini(root.getPackageName().toString())) return false;
+        return findCameraActive(root, 0) != null;
+    }
+
+    private boolean pressLiveCameraButton() {
+        AccessibilityNodeInfo root;
+        try { root = getRootInActiveWindow(); } catch (Exception e) { return false; }
+        if (root == null || root.getPackageName() == null
+                || !isGemini(root.getPackageName().toString())) return false;
+        AccessibilityNodeInfo cam = findCameraShare(root, 0);
+        if (cam == null || !cam.isVisibleToUser() || !cam.isEnabled()) return false;
+        return clickOrTapNode(cam);
+    }
+
+    private boolean clickOrTapNode(AccessibilityNodeInfo node) {
+        for (AccessibilityNodeInfo n = node; n != null; n = n.getParent()) {
             if (n.isClickable()) return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
         }
         Rect r = new Rect();
-        live.getBoundsInScreen(r);
+        node.getBoundsInScreen(r);
         if (r.isEmpty()) return false;
         hideLiveStatus();
         Path tap = new Path();
@@ -1090,12 +1204,55 @@ public class LockService extends AccessibilityService {
                 .addStroke(new GestureDescription.StrokeDescription(tap, 0, 60)).build(), null, null);
     }
 
-    private static AccessibilityNodeInfo findByDescription(AccessibilityNodeInfo n, String desc, int depth) {
+    private static AccessibilityNodeInfo findLiveControl(AccessibilityNodeInfo n, int depth) {
+        if (n == null || depth > 40) return null;
+        if (n.isVisibleToUser()) {
+            CharSequence d = n.getContentDescription();
+            if (d != null && GeminiLivePolicy.isLiveSessionControl(d.toString())) return n;
+        }
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo hit = findLiveControl(n.getChild(i), depth + 1);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private static AccessibilityNodeInfo findLiveEntry(AccessibilityNodeInfo n, int depth) {
         if (n == null || depth > 40) return null;
         CharSequence d = n.getContentDescription();
-        if (d != null && desc.contentEquals(d)) return n;
+        if (d != null && GeminiLivePolicy.isLiveEntryButton(d.toString())) return n;
         for (int i = 0; i < n.getChildCount(); i++) {
-            AccessibilityNodeInfo hit = findByDescription(n.getChild(i), desc, depth + 1);
+            AccessibilityNodeInfo hit = findLiveEntry(n.getChild(i), depth + 1);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private static AccessibilityNodeInfo findCameraShare(AccessibilityNodeInfo n, int depth) {
+        if (n == null || depth > 40) return null;
+        if (n.isVisibleToUser() && n.isEnabled()) {
+            String d = n.getContentDescription() == null ? null : n.getContentDescription().toString();
+            String t = n.getText() == null ? null : n.getText().toString();
+            String id = n.getViewIdResourceName();
+            if (GeminiLivePolicy.isCameraShareButton(d, t, id)) return n;
+        }
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo hit = findCameraShare(n.getChild(i), depth + 1);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private static AccessibilityNodeInfo findCameraActive(AccessibilityNodeInfo n, int depth) {
+        if (n == null || depth > 40) return null;
+        if (n.isVisibleToUser()) {
+            String d = n.getContentDescription() == null ? null : n.getContentDescription().toString();
+            String t = n.getText() == null ? null : n.getText().toString();
+            String st = n.getStateDescription() == null ? null : n.getStateDescription().toString();
+            if (GeminiLivePolicy.isCameraActiveButton(d, t, st, n.isChecked(), n.isSelected())) return n;
+        }
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo hit = findCameraActive(n.getChild(i), depth + 1);
             if (hit != null) return hit;
         }
         return null;

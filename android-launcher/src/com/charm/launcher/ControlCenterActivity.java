@@ -53,7 +53,7 @@ public class ControlCenterActivity extends Activity implements LockService.Press
 
     private AudioManager am;
     private Level volume, brightness, selected;
-    private TextView timeoutPillText, batteryText, accountSub;
+    private TextView timeoutPillText, batteryText, accountSub, buttonSub;
     private BatteryGlyph batteryGlyph;
     private View wifiTile, btTile;
     private FrameLayout accountBadge;
@@ -216,11 +216,18 @@ public class ControlCenterActivity extends Activity implements LockService.Press
         ulp.topMargin = Ui.sc(this, 14);
         stack.addView(utils, ulp);
 
-        // Row 5: Unified Google Account Pill (sign-in / sign-out across Gemini, YouTube, YT Music, Play & Calendar)
+        // Row 5: Side-by-side Google Account + Side Button controls
+        LinearLayout bottomRow = new LinearLayout(this);
+        bottomRow.setOrientation(LinearLayout.HORIZONTAL);
         View accountTile = buildAccountTile();
-        LinearLayout.LayoutParams aclp = new LinearLayout.LayoutParams(-1, Ui.sc(this, 74));
+        View buttonTile = buildButtonTile();
+        bottomRow.addView(accountTile, new LinearLayout.LayoutParams(0, Ui.sc(this, 74), 1f));
+        LinearLayout.LayoutParams bplp = new LinearLayout.LayoutParams(0, Ui.sc(this, 74), 1f);
+        bplp.leftMargin = Ui.sc(this, 14);
+        bottomRow.addView(buttonTile, bplp);
+        LinearLayout.LayoutParams aclp = new LinearLayout.LayoutParams(-1, -2);
         aclp.topMargin = Ui.sc(this, 14);
-        stack.addView(accountTile, aclp);
+        stack.addView(bottomRow, aclp);
 
         // Clean architectural vertical balance (zero kiosk instruction footer!)
         root.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 0.7f));
@@ -252,7 +259,7 @@ public class ControlCenterActivity extends Activity implements LockService.Press
         h.setText("‹ Controls");
         h.setOnClickListener(v -> finish());
         targets = new View[]{h, timeoutPill, wifiTile, btTile, volume.slider,
-                brightness.slider, camTile, sleepTile, accountTile};
+                brightness.slider, camTile, sleepTile, accountTile, buttonTile};
         focusTile(0);
         WindowInsetsController ctrl = getWindow().getInsetsController();
         if (ctrl != null) ctrl.hide(WindowInsets.Type.systemBars());
@@ -264,22 +271,23 @@ public class ControlCenterActivity extends Activity implements LockService.Press
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER_VERTICAL);
-        box.setPadding(Ui.sc(this, 18), 0, Ui.sc(this, 20), 0);
-        box.setBackground(Ui.rounded(Ui.TILE, Ui.sc(this, 28f)));
+        box.setPadding(Ui.sc(this, 14), 0, Ui.sc(this, 14), 0);
+        box.setBackground(Ui.rounded(Ui.TILE, Ui.sc(this, 26f)));
 
-        int badgeSz = Ui.sc(this, 44);
+        int badgeSz = Ui.sc(this, 40);
         accountBadge = new FrameLayout(this);
         accountBadge.setBackground(Ui.circle(Ui.PRIMARY_CONTAINER));
-        accountIcon = Ui.icon(this, R.drawable.ic_account, Ui.ON_PRIMARY_CONTAINER, Ui.sc(this, 22));
-        accountBadge.addView(accountIcon, new FrameLayout.LayoutParams(Ui.sc(this, 22), Ui.sc(this, 22), Gravity.CENTER));
+        accountIcon = Ui.icon(this, R.drawable.ic_account, Ui.ON_PRIMARY_CONTAINER, Ui.sc(this, 20));
+        accountBadge.addView(accountIcon, new FrameLayout.LayoutParams(Ui.sc(this, 20), Ui.sc(this, 20), Gravity.CENTER));
         box.addView(accountBadge, new LinearLayout.LayoutParams(badgeSz, badgeSz));
 
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
-        texts.setPadding(Ui.sc(this, 14), 0, 0, 0);
-        TextView t = Ui.text(this, "Google Account", Ui.sc(this, 19f), Ui.MEDIUM, Ui.TEXT);
+        texts.setPadding(Ui.sc(this, 10), 0, 0, 0);
+        TextView t = Ui.text(this, "Account", Ui.sc(this, 18f), Ui.MEDIUM, Ui.TEXT);
         t.setGravity(Gravity.START);
-        accountSub = Ui.text(this, "Sign in or manage", Ui.sc(this, 15f), Ui.REGULAR, Ui.GREY);
+        t.setSingleLine(true);
+        accountSub = Ui.text(this, "Sign in", Ui.sc(this, 14f), Ui.REGULAR, Ui.GREY);
         accountSub.setGravity(Gravity.START);
         accountSub.setSingleLine(true);
         accountSub.setEllipsize(TextUtils.TruncateAt.END);
@@ -292,6 +300,102 @@ public class ControlCenterActivity extends Activity implements LockService.Press
         Ui.noFocus(box);
         Ui.springTouch(box);
         return box;
+    }
+
+    private View buildButtonTile() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.HORIZONTAL);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setPadding(Ui.sc(this, 14), 0, Ui.sc(this, 14), 0);
+        box.setBackground(Ui.rounded(Ui.TILE, Ui.sc(this, 26f)));
+
+        int badgeSz = Ui.sc(this, 40);
+        FrameLayout badge = new FrameLayout(this);
+        badge.setBackground(Ui.circle(Ui.PRIMARY_CONTAINER));
+        ImageView icon = Ui.icon(this, R.drawable.ic_sparkle, Ui.ON_PRIMARY_CONTAINER, Ui.sc(this, 20));
+        badge.addView(icon, new FrameLayout.LayoutParams(Ui.sc(this, 20), Ui.sc(this, 20), Gravity.CENTER));
+        box.addView(badge, new LinearLayout.LayoutParams(badgeSz, badgeSz));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(Ui.sc(this, 10), 0, 0, 0);
+        TextView t = Ui.text(this, "Button", Ui.sc(this, 18f), Ui.MEDIUM, Ui.TEXT);
+        t.setGravity(Gravity.START);
+        t.setSingleLine(true);
+        buttonSub = Ui.text(this, PowerButtonPrefs.shortSummary(this), Ui.sc(this, 14f), Ui.REGULAR, Ui.PRIMARY);
+        buttonSub.setGravity(Gravity.START);
+        buttonSub.setSingleLine(true);
+        buttonSub.setEllipsize(TextUtils.TruncateAt.END);
+        buttonSub.setPadding(0, Ui.sc(this, 2), 0, 0);
+        texts.addView(t);
+        texts.addView(buttonSub);
+        box.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        box.setOnClickListener(v -> { Haptics.play(this, "tick"); showButtonSheet(); });
+        Ui.noFocus(box);
+        Ui.springTouch(box);
+        return box;
+    }
+
+    private void refreshButtonTile() {
+        if (buttonSub != null) buttonSub.setText(PowerButtonPrefs.shortSummary(this));
+    }
+
+    private void showButtonSheet() {
+        resetSheetState();
+        addSheetHeader("Side Button");
+        PowerButtonPrefs.applySystemGestures(this);
+
+        boolean charmAssist = PowerButtonPrefs.isCharmAssistant(this);
+        String longAct = PowerButtonPrefs.getLongPress(this);
+        String doubleAct = PowerButtonPrefs.getDoublePress(this);
+
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.setBackground(Ui.rounded(charmAssist ? Ui.PRIMARY_CONTAINER : Ui.TILE, Ui.sc(this, 22f)));
+        info.setPadding(Ui.sc(this, 16), Ui.sc(this, 14), Ui.sc(this, 16), Ui.sc(this, 14));
+
+        TextView shortRow = Ui.text(this, "Short press · Sleep / Wake",
+                Ui.sc(this, 15f), Ui.MEDIUM, charmAssist ? Ui.ON_PRIMARY_CONTAINER : Ui.TEXT);
+        shortRow.setGravity(Gravity.START);
+        info.addView(shortRow);
+
+        TextView assistRow = Ui.text(this,
+                charmAssist ? "Digital assistant · Gemini Charm" : "Tip · Set Charm as Digital Assistant",
+                Ui.sc(this, 14f), Ui.REGULAR,
+                charmAssist ? Ui.withAlpha(Ui.ON_PRIMARY_CONTAINER, 0.85f) : Ui.AMBER_TONAL);
+        assistRow.setGravity(Gravity.START);
+        assistRow.setPadding(0, Ui.sc(this, 4), 0, 0);
+        info.addView(assistRow);
+
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(-1, -2);
+        ilp.topMargin = Ui.sc(this, 12);
+        sheetCard.addView(info, ilp);
+
+        addSheetButton("Long press: " + PowerButtonPrefs.label(longAct), () -> {
+            PowerButtonPrefs.cycleLongPress(this);
+            refreshButtonTile();
+            showButtonSheet();
+        });
+        addSheetButton("Double press: " + PowerButtonPrefs.label(doubleAct), () -> {
+            PowerButtonPrefs.cycleDoublePress(this);
+            refreshButtonTile();
+            showButtonSheet();
+        });
+        addSheetButton("Digital assistant settings", () -> {
+            hideSheet();
+            Intent i = new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS);
+            if (i.resolveActivity(getPackageManager()) == null) {
+                i = new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS);
+            }
+            startSafely(i);
+        });
+        addSheetButton("Test Live Camera", () -> {
+            hideSheet();
+            finish();
+            PowerButtonPrefs.dispatch(this, PowerButtonPrefs.ACTION_VISION);
+        });
+        openSheet();
     }
 
     /** Detects the active Google account via AccountManager or synced CalendarContract (READ_CALENDAR). */
@@ -589,6 +693,8 @@ public class ControlCenterActivity extends Activity implements LockService.Press
         brightness.refresh();
         refreshTiles();
         refreshAccountTile();
+        PowerButtonPrefs.applySystemGestures(this);
+        refreshButtonTile();
         updateBattery(registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
         IntentFilter f = new IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION);
         f.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
